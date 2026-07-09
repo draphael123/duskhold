@@ -18,7 +18,7 @@
 <script>
 'use strict';
 // ============================================================
-// DUSKHOLD v0.7 — directional sprites, object sprites, death anims, atlas
+// DUSKHOLD v0.8 — full visual polish pass
 // Town + expedition loop, Souls-style combat core.
 // ============================================================
 const cv = document.getElementById('cv');
@@ -106,6 +106,7 @@ function makeNoise(w,h,seed){
 const noiseTex=makeNoise(128,128,991);
 
 function drawFilmGrain(){
+  if(settings.crt) return;
   cx.save(); cx.globalAlpha=0.045;
   for(let x=0;x<VW;x+=128) for(let y=0;y<VH;y+=128)
     cx.drawImage(noiseTex,x,y);
@@ -117,6 +118,207 @@ function drawBarFrame(x,y,w,h,accent='#c8a060'){
   cx.strokeStyle=accent; cx.lineWidth=1.5; cx.strokeRect(x+0.5,y+0.5,w-1,h-1);
   cx.strokeStyle='rgba(255,220,150,0.15)'; cx.lineWidth=1;
   cx.strokeRect(x+3,y+3,w-6,h-6);
+}
+
+// ---------- visual FX system (v0.8) ----------
+const vfx={sparks:[],trails:[],debris:[],bossCard:null,zoneTrans:null,killSlowT:0,chromaT:0,bloomT:0,seenBoss:false};
+const DECAL_KINDS={crypt:['stain','crack'],forest:['root','leaf'],grove:['spore','root'],mine:['rubble','crack'],prison:['bone','chain'],ritual:['circle','bone']};
+const WALL_PROP_KINDS={crypt:['torch'],forest:['moss'],grove:['shroom'],mine:['torch'],prison:['chain','torch'],ritual:['banner','torch']};
+const WEATHER_KINDS={crypt:'dust',forest:'leaf',grove:'spore',mine:'dust',prison:'fog',ritual:'ember'};
+
+function spawnSpark(x,y,col='#fff0a0',n=8,spd=200){ for(let i=0;i<n;i++){ const a=Math.random()*TAU;
+  vfx.sparks.push({x,y,vx:Math.cos(a)*spd*(0.3+Math.random()),vy:Math.sin(a)*spd*(0.3+Math.random())-60,t:0,life:0.2+Math.random()*0.25,r:1.5+Math.random()*2,col}); } }
+function spawnTrail(x,y,col='#8a8aa0'){ vfx.trails.push({x,y,t:0,life:0.35,r:8,col}); if(vfx.trails.length>24) vfx.trails.shift(); }
+function spawnDebris(x,y,kind){ const cols={timber:['#6a4a2a','#8a6a42'],crate:['#6a5038','#4a3828'],bush:['#3a6a3a'],shroom:['#9a58c8','#e8d0ff'],boulder:['#5a5c6a']};
+  const pal=cols[kind]||['#8a6a3a']; for(let i=0;i<10;i++){ const a=Math.random()*TAU,s=80+Math.random()*140;
+    vfx.debris.push({x,y,vx:Math.cos(a)*s,vy:Math.sin(a)*s-80,t:0,life:0.4+Math.random()*0.5,r:2+Math.random()*3,col:pal[i%pal.length]}); } }
+function triggerKillSlow(){ vfx.killSlowT=0.14; }
+function triggerChroma(t=0.12){ vfx.chromaT=Math.max(vfx.chromaT,t); }
+function triggerBossCard(){ vfx.bossCard={t:0,life:3.5}; }
+function startZoneTrans(kind){ vfx.zoneTrans={kind,t:0,life:kind==='portal'?0.55:0.45}; }
+
+function generateRoomDecals(room,rng){
+  room.decals=[]; const kinds=DECAL_KINDS[room.theme]||DECAL_KINDS.crypt;
+  const n=4+Math.floor(rng()*5);
+  for(let i=0;i<n;i++){ let tx=2+Math.floor(rng()*(room.tw-4)), ty=2+Math.floor(rng()*(room.th-4));
+    if(room.tiles[ty][tx].t!==TT.FLOOR) continue;
+    room.decals.push({tx,ty,kind:kinds[Math.floor(rng()*kinds.length)],rot:rng()*TAU,sc:0.8+rng()*0.4}); }
+  if(room.roomType==='boss') room.decals.push({tx:Math.floor(room.tw/2),ty:Math.floor(room.th/2),kind:'circle',rot:0,sc:2.2,boss:true});
+}
+function generateWallProps(room,rng){
+  room.wallProps=[]; const kinds=WALL_PROP_KINDS[room.theme]||WALL_PROP_KINDS.crypt;
+  for(let ty=1;ty<room.th-1;ty++) for(let tx=1;tx<room.tw-1;tx++){
+    if(room.tiles[ty][tx].t!==TT.WALL||rng()>0.12) continue;
+    const open=(room.tiles[ty][tx-1]?.t===TT.FLOOR)||(room.tiles[ty][tx+1]?.t===TT.FLOOR)||(room.tiles[ty-1]?.[tx]?.t===TT.FLOOR);
+    if(!open) continue;
+    room.wallProps.push({tx,ty,kind:kinds[Math.floor(rng()*kinds.length)]}); }
+}
+
+function drawDecal(d,theme,time){
+  const c=tileCenter(d.tx,d.ty), x=c.x,y=c.y;
+  cx.save(); cx.translate(x,y); cx.rotate(d.rot); cx.scale(d.sc,d.sc);
+  const pal=ROOM_PAL[theme]||ROOM_PAL.crypt;
+  if(d.kind==='bone'){ cx.strokeStyle='#9a9080'; cx.lineWidth=2; cx.beginPath(); cx.moveTo(-8,4); cx.lineTo(8,-4); cx.stroke(); cx.beginPath(); cx.arc(-8,4,3,0,TAU); cx.arc(8,-4,3,0,TAU); cx.stroke(); }
+  else if(d.kind==='root'){ cx.strokeStyle='#4a5a38'; cx.lineWidth=2; for(let i=-1;i<=1;i++){ cx.beginPath(); cx.moveTo(i*4,6); cx.quadraticCurveTo(i*10,-8,i*6,-14); cx.stroke(); } }
+  else if(d.kind==='stain'||d.kind==='spore'){ cx.fillStyle=d.kind==='spore'?pal.accent+'44':'rgba(40,30,20,0.25)'; cx.beginPath(); cx.ellipse(0,0,10,6,0,0,TAU); cx.fill(); }
+  else if(d.kind==='crack'||d.kind==='rubble'){ cx.strokeStyle='rgba(0,0,0,0.2)'; cx.lineWidth=1; cx.beginPath(); cx.moveTo(-6,2); cx.lineTo(0,-2); cx.lineTo(7,3); cx.stroke(); }
+  else if(d.kind==='leaf'){ cx.fillStyle='#4a7a38'; cx.beginPath(); cx.ellipse(0,0,5,3,0.5,0,TAU); cx.fill(); }
+  else if(d.kind==='chain'){ cx.strokeStyle='#6a6a72'; cx.lineWidth=1.5; for(let i=0;i<3;i++){ cx.beginPath(); cx.arc(0,-8+i*6,3,0,TAU); cx.stroke(); } }
+  else if(d.kind==='circle'){
+    const pulse=d.boss?0.5+Math.sin(time*2)*0.2:0.3;
+    cx.strokeStyle=d.boss?`rgba(192,72,136,${pulse})`:`rgba(120,80,160,${pulse})`;
+    cx.lineWidth=d.boss?3:1; cx.beginPath(); cx.arc(0,0,d.boss?48:10,0,TAU); cx.stroke();
+    if(d.boss){ cx.strokeStyle=`rgba(255,180,220,${pulse*0.5})`; cx.beginPath(); cx.arc(0,0,36,0,TAU); cx.stroke(); }
+  }
+  cx.restore();
+}
+function drawWallProp(p,theme,time){
+  const x=p.tx*TILE_SZ+TILE_SZ/2,y=p.ty*TILE_SZ+TILE_SZ*0.35, pal=ROOM_PAL[theme]||ROOM_PAL.crypt;
+  if(p.kind==='torch'){ const flick=0.7+Math.sin(time*9+p.tx)*0.3;
+    cx.fillStyle='#4a4030'; cx.fillRect(x-2,y-8,4,10);
+    cx.fillStyle=`rgba(255,160,60,${0.6*flick})`; cx.beginPath(); cx.arc(x,y-10,4*flick,0,TAU); cx.fill(); }
+  else if(p.kind==='chain'){ cx.strokeStyle='#7a7a88'; cx.lineWidth=2; cx.beginPath(); cx.moveTo(x,y-14); cx.lineTo(x,y+4); cx.stroke(); }
+  else if(p.kind==='banner'){ cx.fillStyle=pal.accent+'aa'; cx.fillRect(x-1,y-16,2,14); cx.fillStyle=pal.accent; cx.fillRect(x-6,y-16,12,8); }
+  else if(p.kind==='moss'){ cx.fillStyle='#3a5a38'; cx.fillRect(x-5,y-2,10,4); }
+  else if(p.kind==='shroom'){ cx.fillStyle='#8a58b8'; cx.beginPath(); cx.ellipse(x,y,4,3,0,0,TAU); cx.fill(); }
+}
+function drawWallLip(tx,ty,r,theme){
+  const x=tx*TILE_SZ,y=ty*TILE_SZ,h=12;
+  cx.fillStyle=wallCol(theme,0); cx.fillRect(x,y-h+4,TILE_SZ,8);
+  cx.fillStyle='rgba(0,0,0,0.35)'; cx.fillRect(x,y+2,TILE_SZ,6);
+}
+
+function updateVFX(dt){
+  if(vfx.killSlowT>0) vfx.killSlowT-=dt;
+  if(vfx.chromaT>0) vfx.chromaT-=dt;
+  if(vfx.bloomT>0) vfx.bloomT-=dt;
+  if(vfx.bossCard){ vfx.bossCard.t+=dt; if(vfx.bossCard.t>=vfx.bossCard.life) vfx.bossCard=null; }
+  if(vfx.zoneTrans){ vfx.zoneTrans.t+=dt; if(vfx.zoneTrans.t>=vfx.zoneTrans.life) vfx.zoneTrans=null; }
+  for(const arr of [vfx.sparks,vfx.trails,vfx.debris]){
+    for(let i=arr.length-1;i>=0;i--){ const p=arr[i]; p.t+=dt;
+      if(p.vx!==undefined){ p.x+=p.vx*dt; p.y+=p.vy*dt; p.vy+=200*dt; }
+      if(p.t>=p.life) arr.splice(i,1); }
+  }
+}
+
+function drawWeather(theme,time){
+  if(game.zone!=='wilds') return;
+  const kind=WEATHER_KINDS[theme]||'dust';
+  const n=kind==='fog'?6:kind==='ember'?12:10;
+  for(let i=0;i<n;i++){
+    const seed=i*17+theme.length*3, sx=((seed*97+time*30)%VW), sy=((seed*53+time*20)%VH);
+    const a=0.15+Math.sin(time+i)*0.08;
+    if(kind==='fog'){ cx.fillStyle=`rgba(180,170,200,${a*0.5})`; cx.beginPath(); cx.ellipse(sx,sy,40+Math.sin(time+i)*10,20,0,0,TAU); cx.fill(); }
+    else if(kind==='leaf'||kind==='spore'){ cx.fillStyle=kind==='leaf'?`rgba(74,122,56,${a})`:`rgba(160,100,220,${a})`;
+      cx.fillRect(sx,sy,3,2); }
+    else if(kind==='ember'){ cx.fillStyle=`rgba(255,120,40,${a})`; cx.fillRect(sx,sy,2,2); }
+    else { cx.fillStyle=`rgba(200,184,144,${a*0.4})`; cx.fillRect(sx,sy,1,1); }
+  }
+}
+
+function drawHudIcon(kind,x,y,scale=1){
+  cx.save(); cx.imageSmoothingEnabled=false; cx.translate(x,y); cx.scale(scale,scale);
+  if(kind==='wood'){ cx.fillStyle='#6a4a2a'; cx.fillRect(-6,-2,12,4); cx.fillStyle='#8a6a42'; cx.beginPath(); cx.arc(6,0,3,0,TAU); cx.fill(); }
+  else { cx.fillStyle='#5a9a4a'; cx.beginPath(); cx.arc(0,0,5,0,TAU); cx.fill(); cx.fillStyle='#8ad07a'; cx.fillRect(-1,-6,2,4); }
+  cx.restore(); cx.imageSmoothingEnabled=true;
+}
+
+function drawOrnateBorder(margin=32){
+  cx.strokeStyle='rgba(200,160,100,0.35)'; cx.lineWidth=2;
+  cx.strokeRect(margin,margin,VW-margin*2,VH-margin*2);
+  cx.strokeStyle='rgba(200,160,100,0.15)'; cx.lineWidth=1;
+  cx.strokeRect(margin+8,margin+8,VW-(margin+8)*2,VH-(margin+8)*2);
+  const corners=[[margin,margin],[VW-margin,margin],[margin,VH-margin],[VW-margin,VH-margin]];
+  corners.forEach(([x,y])=>{ cx.fillStyle='rgba(255,200,120,0.4)'; cx.fillRect(x-4,y-4,8,8); });
+}
+
+function drawHearthEmblem(x,y,r){
+  const g=cx.createRadialGradient(x,y,2,x,y,r);
+  g.addColorStop(0,'rgba(255,160,60,0.9)'); g.addColorStop(1,'rgba(255,80,20,0)');
+  cx.fillStyle=g; cx.beginPath(); cx.arc(x,y,r,0,TAU); cx.fill();
+  cx.fillStyle='#ffcf70'; cx.beginPath(); cx.moveTo(x-4,y+4); cx.quadraticCurveTo(x,y-8,x+4,y+4); cx.fill();
+}
+
+function drawBossCard(){
+  if(!vfx.bossCard) return;
+  const t=vfx.bossCard.t, life=vfx.bossCard.life;
+  const fade=t<0.5?t/0.5:t>life-0.8?(life-t)/0.8:1;
+  cx.save(); cx.globalAlpha=fade*0.92;
+  cx.fillStyle='rgba(8,4,12,0.75)'; cx.fillRect(0,0,VW,VH);
+  cx.textAlign='center';
+  cx.font=fontTitle(42); cx.fillStyle='#c04888';
+  cx.fillText('THE WARDEN',VW/2,VH*0.42);
+  cx.font=fontBody(18,true); cx.fillStyle='#a898b8';
+  cx.fillText('keeper of the reshaping dark',VW/2,VH*0.42+36);
+  cx.strokeStyle='rgba(192,72,136,0.5)'; cx.lineWidth=2;
+  cx.beginPath(); cx.moveTo(VW*0.25,VH*0.48); cx.lineTo(VW*0.75,VH*0.48); cx.stroke();
+  cx.restore();
+}
+
+function drawZoneTransition(){
+  if(!vfx.zoneTrans) return;
+  const z=vfx.zoneTrans, p=clamp(z.t/z.life,0,1);
+  const fade=p<0.5?p*2:(1-p)*2;
+  if(z.kind==='portal'){
+    const g=cx.createRadialGradient(VW/2,VH/2,10,VW/2,VH/2,VH*0.8);
+    g.addColorStop(0,`rgba(160,100,255,${fade*0.85})`); g.addColorStop(0.5,`rgba(60,20,100,${fade*0.6})`); g.addColorStop(1,'rgba(8,4,16,0)');
+    cx.fillStyle=g; cx.fillRect(0,0,VW,VH);
+    cx.strokeStyle=`rgba(220,180,255,${fade*0.7})`; cx.lineWidth=3;
+    for(let i=0;i<4;i++){ cx.beginPath();
+      for(let a=0;a<=TAU;a+=0.3){ const r=80+i*40+Math.sin(a*3+game.time*2+i)*20;
+        const px=VW/2+Math.cos(a+game.time*0.5)*r*0.4, py=VH/2+Math.sin(a+game.time*0.5)*r*0.5;
+        a===0?cx.moveTo(px,py):cx.lineTo(px,py); } cx.stroke(); }
+  } else {
+    const g=cx.createRadialGradient(VW/2,VH/2,VH*0.2,VW/2,VH/2,VH*0.9);
+    g.addColorStop(0,`rgba(255,160,80,${fade*0.35})`); g.addColorStop(1,`rgba(20,12,8,${fade*0.85})`);
+    cx.fillStyle=g; cx.fillRect(0,0,VW,VH);
+  }
+}
+
+function drawPostFX(){
+  const hpPct=player.hp/player.maxhp;
+  if(hpPct<0.35&&game.state==='play'){
+    const urg=clamp(1-hpPct/0.35,0,1)*(0.35+Math.sin(game.time*4)*0.08);
+    const rg=cx.createRadialGradient(VW/2,VH/2,VH*0.35,VW/2,VH/2,VH*0.75);
+    rg.addColorStop(0,'rgba(0,0,0,0)'); rg.addColorStop(1,`rgba(120,20,20,${urg})`);
+    cx.fillStyle=rg; cx.fillRect(0,0,VW,VH);
+  }
+  if(vfx.chromaT>0){
+    const a=vfx.chromaT*3;
+    cx.globalCompositeOperation='screen';
+    cx.fillStyle=`rgba(255,60,60,${a*0.15})`; cx.fillRect(-2,0,VW,VH);
+    cx.fillStyle=`rgba(60,120,255,${a*0.15})`; cx.fillRect(2,0,VW,VH);
+    cx.globalCompositeOperation='source-over';
+  }
+  if(vfx.bloomT>0){
+    const g=cx.createRadialGradient(VW/2,VH/2,VH*0.1,VW/2,VH/2,VH*0.6);
+    g.addColorStop(0,`rgba(255,200,120,${vfx.bloomT*0.25})`); g.addColorStop(1,'rgba(0,0,0,0)');
+    cx.fillStyle=g; cx.fillRect(0,0,VW,VH);
+  }
+  if(settings.crt){
+    cx.fillStyle='rgba(0,0,0,0.08)'; for(let y=0;y<VH;y+=3) cx.fillRect(0,y,VW,1);
+    const vg=cx.createRadialGradient(VW/2,VH/2,VH*0.25,VW/2,VH/2,VH*0.85);
+    vg.addColorStop(0,'rgba(0,0,0,0)'); vg.addColorStop(1,'rgba(0,0,0,0.45)');
+    cx.fillStyle=vg; cx.fillRect(0,0,VW,VH);
+  }
+  for(const s of vfx.sparks){ const a=1-s.t/s.life; cx.globalAlpha=a; cx.fillStyle=s.col;
+    cx.beginPath(); cx.arc(s.x-cam.x+VW/2,s.y-cam.y+VH/2,s.r,0,TAU); cx.fill(); }
+  for(const t of vfx.trails){ const a=1-t.t/t.life; cx.globalAlpha=a*0.4; cx.fillStyle=t.col;
+    cx.beginPath(); cx.arc(t.x-cam.x+VW/2,t.y-cam.y+VH/2,t.r*(1-t.t/t.life),0,TAU); cx.fill(); }
+  cx.globalAlpha=1;
+}
+
+function drawVfxDebris(ox,oy){
+  for(const d of vfx.debris){ const a=1-d.t/d.life;
+    cx.globalAlpha=a; cx.fillStyle=d.col; cx.fillRect(d.x+ox-2,d.y+oy-2,d.r,d.r); }
+  cx.globalAlpha=1;
+}
+
+function playerCloakTint(){
+  if(town.huts.filter(h=>h.repaired).length>=3) return '#6a3858';
+  if(town.huts.some(h=>h.repaired&&h.perk==='flasks')) return '#7a4048';
+  if(town.huts.some(h=>h.repaired&&h.perk==='workers')) return '#7a3540';
+  return '#7a3040';
 }
 
 // ---------- audio ----------
@@ -206,7 +408,7 @@ function sfx(kind){
 const keys={};
 const mouse={x:VW/2,y:VH/2,down:false,rdown:false,click:null};
 const SAVE_KEY='dh_save_v1';
-const settings={volume:0.75,sfx:true,seenIntro:false,shake:true};
+const settings={volume:0.75,sfx:true,seenIntro:false,shake:true,crt:false};
 const story={chapter:0,beats:new Set(),log:[]};
 const INTRO_LINES=[
   'Before the Dusk came, Duskhold was a market town on the edge of the wilds.',
@@ -429,9 +631,10 @@ function handleSettingsClick(x,y){
   const cy=VH*0.5;
   if(y>cy+40&&y<cy+80){ settings.sfx=!settings.sfx; saveSettings(); }
   if(y>cy+80&&y<cy+120){ settings.shake=!settings.shake; saveSettings(); }
-  if(y>cy+140&&y<cy+180){ settings.seenIntro=false; introIdx=0; introChar=0; game.state='intro'; saveSettings(); }
-  if(y>cy+180&&y<cy+220){ exportSpriteAtlas(); }
-  if(y>cy+220&&y<cy+260){ game.state=settings._return||'title'; }
+  if(y>cy+120&&y<cy+160){ settings.crt=!settings.crt; saveSettings(); }
+  if(y>cy+160&&y<cy+200){ settings.seenIntro=false; introIdx=0; introChar=0; game.state='intro'; saveSettings(); }
+  if(y>cy+200&&y<cy+240){ exportSpriteAtlas(); }
+  if(y>cy+260&&y<cy+300){ game.state=settings._return||'title'; }
 }
 function continueGame(){ loadGame(); startGame(true); }
 
@@ -494,7 +697,7 @@ const player={
 
 // ---------- feel ----------
 let freezeT=0, shakeT=0, shakeMag=0;
-function hitstop(s){ if(settings.shake) freezeT=Math.max(freezeT,s); }
+function hitstop(s){ if(settings.shake) freezeT=Math.max(freezeT,s+(vfx.killSlowT>0?0.08:0)); }
 function shake(mag,t){ if(!settings.shake) return; shakeMag=Math.max(shakeMag,mag); shakeT=Math.max(shakeT,t); }
 const parts=[];   // particles {x,y,vx,vy,t,life,col,r}
 const dmgNums=[]; // {x,y,v,t,txt,col}
@@ -854,7 +1057,7 @@ const ROOM_NAMES={
   ritual:['Ritual Pit','Cultist Sanctum','Bloodstone Chamber'],
 };
 
-function makeTile(t,hp){ return {t,hp:hp!==undefined?hp:TILE_DEF[t]?.hp||0,shakeT:0}; }
+function makeTile(t,hp){ return {t,hp:hp!==undefined?hp:TILE_DEF[t]?.hp||0,shakeT:0,tilt:0,breakT:0}; }
 function fillRoom(tw,th,theme){
   const tiles=[];
   for(let y=0;y<th;y++){
@@ -987,6 +1190,7 @@ function generateGraph(rng,target=7){
 
 function buildDungeon(){
   dungeon.pickups.length=0;
+  vfx.seenBoss=false;
   const rng=mulberry32(dungeon.runSeed+dungeonRun++);
   const {meta,entryId,maxDepth}=generateGraph(rng,7+Math.floor(rng()*2));
   dungeon.rooms={};
@@ -1063,7 +1267,10 @@ function buildDungeon(){
       id:m.id,name,gx:m.gx,gy:m.gy,depth:m.depth,tw,th,...room,
       doors,enemies,campfire:null,cage,shrine,roomType,
       cleared:isEntry||roomType==='treasure'||roomType==='shrine'||enemies.length===0,
+      decals:[],wallProps:[],
     };
+    generateRoomDecals(dungeon.rooms[m.id],rng);
+    generateWallProps(dungeon.rooms[m.id],rng);
     dungeon.rooms[m.id].enemies.forEach(e=>{ e.room=dungeon.rooms[m.id]; });
     if(!isEntry&&enemies.length&&rng()<0.35)
       dungeon.rooms[m.id].campfire={tx:Math.floor(tw/2),ty:Math.floor(th/2)};
@@ -1090,13 +1297,15 @@ function roomCages(){
 function damageTile(r,tx,ty,dmg,mine){
   const tile=getTile(r,tx,ty);
   if(!tile.hp||tile.t===TT.FLOOR||tile.t===TT.WALL) return null;
-  tile.hp-=dmg; tile.shakeT=0.25;
+  tile.hp-=dmg; tile.shakeT=0.25; tile.tilt=Math.min(0.5,tile.tilt+0.15);
   const c=tileCenter(tx,ty);
+  const kindNames={[TT.TIMBER]:'timber',[TT.BOULDER]:'boulder',[TT.BUSH]:'bush',[TT.CRATE]:'crate',[TT.SHROOM]:'shroom'};
   spawnParts(c.x,c.y,6,TILE_DEF[tile.t].col||'#8a6a3a',110);
   sfx(mine?'mine':'hit'); hitstop(0.04);
   if(tile.hp<=0){
-    const def=TILE_DEF[tile.t];
-    tile.t=TT.FLOOR; tile.hp=0;
+    const def=TILE_DEF[tile.t], bk=kindNames[tile.t]||'timber';
+    tile.breakT=0.35; spawnDebris(c.x,c.y,bk); vfx.bloomT=0.08;
+    tile.t=TT.FLOOR; tile.hp=0; tile.tilt=0;
     for(let i=0;i<(def.amt||1);i++)
       dungeon.pickups.push({type:def.drop,x:c.x+(Math.random()*20-10),y:c.y+(Math.random()*20-10),bob:Math.random()*TAU,room:dungeon.current});
     spawnParts(c.x,c.y,12,def.col,150,0.7);
@@ -1132,7 +1341,9 @@ function enterRoom(id,enterSide){
   const sp=spawnAtDoor(currentRoom(),enterSide);
   player.x=sp.x; player.y=sp.y;
   dungeon.transition={t:0,life:0.35};
-  msg(currentRoom().name,2.5);
+  const r=currentRoom();
+  if(r.roomType==='boss'&&!vfx.seenBoss){ vfx.seenBoss=true; triggerBossCard(); }
+  msg(r.name,2.5);
   sfx('pickup');
 }
 function entryRoomId(){ return Object.values(dungeon.rooms).find(r=>r.doors.w==='town')?.id; }
@@ -1182,6 +1393,7 @@ function travel(){
   if(game.zone==='town'){
     if(prologue&&prologue.step<3){ msg('The Hearth is not finished speaking.',2); return; }
     if(prologue&&prologue.step===3){ prologue.step=4; prologue.sub=0; prologue.inHalls=true; }
+    startZoneTrans('portal');
     game.zone='wilds';
     dungeon.current=entryRoomId()||'r0';
     dungeon.visited=new Set([dungeon.current]);
@@ -1189,6 +1401,7 @@ function travel(){
     player.x=sp.x; player.y=sp.y;
     if(!prologue) triggerBeat('first_descent','The Halls breathe around you. Somewhere deep, the Warden waits.');
   } else {
+    startZoneTrans('warm');
     game.zone='town';
     player.x=town.gate.x-70; player.y=town.gate.y;
     const c=player.carried;
@@ -1297,16 +1510,18 @@ function playerAttackCheck(range,arc,dmg,heavy){
         tgt.phase=2; tgt.speed*=1.2; tgt.windup*=0.75;
         msg('The Warden enters its second veil.',3);
         spawnParts(tgt.x,tgt.y,20,'#c04888',180,0.9);
+        vfx.bloomT=0.2; triggerChroma(0.2);
       }
       tgt.hp-=dmgAmt; tgt.flash=0.12; tgt.squash=1;
       const kb=heavy?170:90, a=angTo(player,tgt);
       tgt.x+=Math.cos(a)*kb*0.16; tgt.y+=Math.sin(a)*kb*0.16;
+      spawnTrail(tgt.x,tgt.y,'#6a3040');
       spawnParts(tgt.x,tgt.y,heavy?14:8,'#c03030',heavy?190:130);
       dmgNum(tgt.x,tgt.y,Math.round(dmgAmt));
       if(tgt.state==='idle'||tgt.state==='chase') { tgt.state='chase'; }
       if(tgt.hp<=0){
         tgt.state='dying'; tgt.deathT=0; tgt.deadLife=tgt.kind==='warden'?0.85:0.55;
-        tgt.hp=0; hitstop(0.12); shake(7,0.22); sfx('hitBig');
+        tgt.hp=0; triggerKillSlow(); hitstop(0.12); shake(7,0.22); sfx('hitBig');
         spawnParts(tgt.x,tgt.y,22,'#902020',210,0.8);
         const drops=tgt.kind==='warden'?4:tgt.kind==='brute'?2:1;
         for(let i=0;i<drops;i++) dungeon.pickups.push({type:'food',x:tgt.x+(Math.random()*30-15),y:tgt.y+(Math.random()*30-15),bob:Math.random()*TAU,room:dungeon.current});
@@ -1327,7 +1542,8 @@ function hurtPlayer(dmg,from){
     if(from.state==='strike'&&from.t<from.strike*0.55){
       from.state='hurt'; from.t=0; from.hp-=25;
       player.parryBonus=1; player.st=Math.min(player.maxst,player.st+20);
-      sfx('parry'); hitstop(0.1); shake(6,0.18);
+      sfx('parry'); hitstop(0.1); shake(6,0.18); spawnSpark(player.x,player.y-10,'#fff0c0',14,280);
+      vfx.bloomT=0.15;
       msg('Parried!',1.2);
       return;
     }
@@ -1335,6 +1551,7 @@ function hurtPlayer(dmg,from){
     player.st=Math.max(0,player.st-12);
   }
   player.hp-=dmg; player.hurtFlash=0.25; player.iframes=0.5;
+  triggerChroma(0.15);
   sfx('hurt'); hitstop(0.08); shake(9,0.3);
   spawnParts(player.x,player.y,12,'#d04040',160);
   dmgNum(player.x,player.y,Math.round(dmg),'#ff6a5a');
@@ -1633,6 +1850,7 @@ function updateEnemies(dt){
       if(d<min&&d>0.01){ const a=angTo(o,e); e.x+=Math.cos(a)*(min-d)*0.5; e.y+=Math.sin(a)*(min-d)*0.5; } }
     e.x=clamp(e.x,e.r,px.w-e.r); e.y=clamp(e.y,e.r,px.h-e.r);
     if(Math.hypot(e.x-prevX,e.y-prevY)>0.5) e.moving=true;
+    if(e.moving&&(e.state==='chase'||e.state==='strike')&&Math.random()<0.25) spawnTrail(e.x,e.y,e.kind==='shade'?'#6a48a8':'#5a4858');
     if(e.moving) e.walkCycle+=dt*(e.state==='chase'?10:5);
   }
 }
@@ -1676,6 +1894,8 @@ function updateTown(dt){
     const d=Math.hypot(v.tx-v.x,v.ty-v.y);
     v.moving=d>6;
     if(v.moving){ const a=Math.atan2(v.ty-v.y,v.tx-v.x); v.x+=Math.cos(a)*46*dt; v.y+=Math.sin(a)*46*dt; v.walkCycle=(v.walkCycle||0)+dt*8; }
+    if(v.job==='wood'&&dist(v,town.woodpile)<90&&Math.random()<0.08)
+      spawnParts(town.woodpile.x+(Math.random()*20-10),town.woodpile.y-6,2,'#8a6a3a',50,0.35);
     if(v.job) v.workPhase=(v.workPhase||0)+dt*(dist(v,anchor)<90?6:1);
   }
 }
@@ -1693,8 +1913,12 @@ function updateFX(dt){
         dmgNum(player.x,player.y,'+1 '+p.type,p.type==='wood'?'#c09a5a':'#8ad07a'); }
     }
     const r=currentRoom();
-    for(let y=0;y<r.th;y++) for(let x=0;x<r.tw;x++)
-      if(r.tiles[y][x].shakeT) r.tiles[y][x].shakeT=Math.max(0,r.tiles[y][x].shakeT-dt);
+    for(let y=0;y<r.th;y++) for(let x=0;x<r.tw;x++){
+      const t=r.tiles[y][x];
+      if(t.shakeT) t.shakeT=Math.max(0,t.shakeT-dt);
+      if(t.tilt>0) t.tilt=Math.max(0,t.tilt-dt*2);
+      if(t.breakT>0) t.breakT=Math.max(0,t.breakT-dt);
+    }
     if(r.cage&&r.cage.shakeT) r.cage.shakeT=Math.max(0,r.cage.shakeT-dt);
     if(dungeon.transition){ dungeon.transition.t+=dt; if(dungeon.transition.t>=dungeon.transition.life) dungeon.transition=null; }
   }
@@ -1789,10 +2013,14 @@ function drawTile(tx,ty,tile,theme,time){
   cx.fillStyle=floorCol(theme,tx,ty); cx.fillRect(x,y,TILE_SZ,TILE_SZ);
   const cx0=x+TILE_SZ/2+sh, cy0=y+TILE_SZ/2;
   const dmg=tile.hp>0&&tile.hp<(TILE_DEF[tile.t]?.hp||3);
+  const wobble=tile.tilt?Math.sin(game.time*18+tx)*tile.tilt*6:0;
   if(OBJ_SPRITES&&OBJ_SPRITES[tile.t]){
-    drawShadow(cx0,cy0+6,tile.t===TT.BOULDER?12:9);
+    cx.save();
+    if(tile.tilt>0){ cx.translate(cx0,cy0+8); cx.rotate(Math.sin(game.time*14+ty)*tile.tilt*0.4); cx.translate(-cx0,-(cy0+8)); }
+    drawShadow(cx0,cy0+6+wobble,tile.t===TT.BOULDER?12:9);
     const glow=tile.t===TT.SHROOM?`rgba(180,100,255,${0.35+Math.sin(time*4+tx)*0.2})`:null;
-    drawObjSprite(tile.t,cx0,cy0,sh,1.85,dmg?0.75:1,glow);
+    drawObjSprite(tile.t,cx0,cy0+wobble,sh,1.85,dmg?0.75:1,glow);
+    cx.restore();
   }
   if(tile.hp>0&&tile.hp<(TILE_DEF[tile.t]?.hp||3)){
     cx.strokeStyle='rgba(255,200,120,0.35)'; cx.lineWidth=1;
@@ -1882,8 +2110,17 @@ function drawDungeonMiniMap(){
   rooms.forEach(r=>{
     const n=pos(r.id), here=dungeon.current===r.id, seen=dungeon.visited.has(r.id);
     const uncleared=seen&&!r.cleared&&roomAliveCount(r)>0;
-    cx.fillStyle=here?'#ffe9b0':uncleared?'#c05858':seen?'#8a7a5a':'#3a3448';
+    const cleared=seen&&r.cleared;
+    if(here){ const pulse=0.5+Math.sin(game.time*4)*0.3;
+      cx.strokeStyle=`rgba(255,233,176,${pulse})`; cx.lineWidth=2;
+      cx.beginPath(); cx.arc(n.x,n.y,9,0,TAU); cx.stroke(); }
+    cx.fillStyle=here?'#ffe9b0':uncleared?'#c05858':cleared?'#c0a060':seen?'#8a7a5a':'#3a3448';
     cx.beginPath(); cx.arc(n.x,n.y,here?6:4,0,TAU); cx.fill();
+    if(cleared&&!here){ cx.strokeStyle='rgba(255,220,140,0.45)'; cx.lineWidth=1;
+      cx.beginPath(); cx.arc(n.x,n.y,7,0,TAU); cx.stroke(); }
+    const icons={boss:'†',treasure:'◆',shrine:'✦',elite:'!',entry:'⌂'};
+    if(seen&&icons[r.roomType]){ cx.font='9px Georgia'; cx.textAlign='center';
+      cx.fillStyle=here?'#1a1428':'#e8d8b0'; cx.fillText(icons[r.roomType],n.x,n.y+3); }
   });
 }
 
@@ -1896,13 +2133,21 @@ function drawShadow(x,y,r,alpha=0.38){
 
 function drawTownBackdrop(time){
   const ws=worldSize();
+  const par=cam.x*0.04;
   const sky=cx.createLinearGradient(0,0,0,ws.h*0.55);
   sky.addColorStop(0,'#1a1428'); sky.addColorStop(0.45,'#2a2038'); sky.addColorStop(1,'rgba(42,46,34,0)');
   cx.fillStyle=sky; cx.fillRect(0,-120,ws.w,ws.h*0.55+120);
+  // distant ruins (parallax)
+  cx.fillStyle='#161220';
+  for(let i=0;i<4;i++){
+    const bx=i*280-par*0.5-40, by=ws.h*0.22+Math.sin(i*2.3)*12;
+    cx.fillRect(bx,by,18,50+Math.sin(i)*20); cx.fillRect(bx+30,by+10,14,38);
+    cx.fillRect(bx+55,by-8,22,58);
+  }
   // distant hills
   cx.fillStyle='#1e1828';
   for(let i=0;i<5;i++){
-    const bx=i*320-60, by=ws.h*0.28+Math.sin(i*1.7)*20;
+    const bx=i*320-par-60, by=ws.h*0.28+Math.sin(i*1.7)*20;
     cx.beginPath(); cx.moveTo(bx,by+80);
     for(let x=0;x<=340;x+=20) cx.lineTo(bx+x,by+80-Math.sin(x*0.02+i)*30-Math.cos(x*0.01)*15);
     cx.lineTo(bx+340,by+200); cx.lineTo(bx,by+200); cx.closePath(); cx.fill();
@@ -1961,6 +2206,12 @@ function drawHut(h,time){
   const fl=1+Math.sin(time*6+h.x)*0.12;
   cx.fillStyle='#6a6a72'; cx.fillRect(h.x+20,h.y-38,8,14);
   cx.fillStyle=`rgba(200,120,60,${0.5*fl})`; cx.beginPath(); cx.arc(h.x+24,h.y-40,5*fl,0,TAU); cx.fill();
+  // chimney smoke
+  for(let i=0;i<3;i++){
+    const sx=h.x-18+i*4, sy=h.y-50-i*8-Math.sin(time*2+h.x+i)*4;
+    cx.fillStyle=`rgba(180,170,160,${0.12-i*0.03})`;
+    cx.beginPath(); cx.ellipse(sx,sy,6+i*2,4+i,0,0,TAU); cx.fill();
+  }
   cx.fillStyle='#ffe9b0'; cx.font='10px Georgia'; cx.textAlign='center';
   cx.fillText('restored',h.x,h.y-54);
 }
@@ -2086,6 +2337,16 @@ function drawEnemy(e,time){
     cx.fillStyle='rgba(0,0,0,0.5)'; cx.fillRect(e.x-w/2,e.y-e.r*2-16,w,5);
     cx.fillStyle='#c03838'; cx.fillRect(e.x-w/2,e.y-e.r*2-16,w*clamp(e.hp/e.maxhp,0,1),5);
   }
+  if(e.kind==='warden'&&e.phase===2){
+    const pulse=0.5+Math.sin(time*3+e.x)*0.25;
+    cx.fillStyle=`rgba(192,72,136,${pulse*0.4})`;
+    cx.beginPath(); cx.moveTo(e.x,e.y-e.r*3.2); cx.lineTo(e.x-12,e.y-e.r*2.4); cx.lineTo(e.x+12,e.y-e.r*2.4); cx.closePath(); cx.fill();
+    cx.strokeStyle=`rgba(255,180,220,${pulse*0.8})`; cx.lineWidth=1.5;
+    cx.beginPath(); cx.moveTo(e.x,e.y-e.r*1.8); cx.lineTo(e.x,e.y-e.r*3.5); cx.stroke();
+    const vg=cx.createRadialGradient(e.x,e.y-e.r,4,e.x,e.y-e.r,e.r*3);
+    vg.addColorStop(0,`rgba(100,20,60,${pulse*0.25})`); vg.addColorStop(1,'rgba(0,0,0,0)');
+    cx.fillStyle=vg; cx.beginPath(); cx.arc(e.x,e.y-e.r,e.r*3,0,TAU); cx.fill();
+  }
 }
 function drawPlayer(time){
   const p=player;
@@ -2119,7 +2380,27 @@ function drawPlayer(time){
   let yOff=0, scale=SPR_SCALE;
   if(p.state==='roll'){ yOff=Math.sin(p.t/0.38*TAU)*4; scale*=0.92; }
   if(flash) scale*=1.04;
+  const cloak=playerCloakTint();
   drawSpriteAnim(SPRITES.cultist[anim.set],anim.fi,anim.dir,p.x,p.y,{alpha,yOff,scale});
+  cx.fillStyle=cloak+'33';
+  cx.beginPath(); cx.ellipse(p.x,p.y+6,11,15,0,0,TAU); cx.fill();
+  if(p.hp<p.maxhp*0.55&&p.flasks>0){
+    const glow=0.25+Math.sin(time*5)*0.12;
+    cx.fillStyle=`rgba(255,180,60,${glow})`;
+    cx.beginPath(); cx.arc(p.x+13,p.y-20,5,0,TAU); cx.fill();
+  }
+  const pick=p.state==='mine';
+  cx.save(); cx.translate(p.x,p.y-14); cx.rotate(p.face);
+  if(pick){
+    cx.strokeStyle='#9a8a50'; cx.lineWidth=2.5; cx.lineCap='round';
+    cx.beginPath(); cx.moveTo(6,4); cx.lineTo(14,-10); cx.stroke();
+    cx.fillStyle='#6a5a38'; cx.fillRect(4,-12,5,4);
+  } else {
+    cx.strokeStyle='#b8c0d0'; cx.lineWidth=2; cx.lineCap='round';
+    cx.beginPath(); cx.moveTo(8,2); cx.lineTo(16,-12); cx.stroke();
+    cx.fillStyle='#8a9098'; cx.fillRect(14,-14,3,6);
+  }
+  cx.restore();
   // swing arc fx
   if(p.state==='mine'&&p.t>=0.06&&p.t<=0.18){
     const q=(p.t-0.06)/0.12;
@@ -2172,17 +2453,27 @@ function drawHUD(){
   cx.fillText('F to drink',pad+player.maxFlasks*22+8,pad+56);
   // right panel
   const rw=280, rx=VW-pad-rw;
-  drawBarFrame(rx,pad-6,rw,game.zone==='wilds'?118:88);
+  drawBarFrame(rx,pad-6,rw,game.zone==='wilds'?132:96);
   cx.textAlign='right'; cx.font=fontTitle(15); cx.fillStyle='#e8d8b0';
   cx.fillText(game.zone==='town'?'DUSKHOLD':currentRoom().name.toUpperCase(),VW-pad-8,pad+14);
+  cx.font=fontBody(12); cx.fillStyle='rgba(200,184,144,0.65)';
+  cx.fillText('Stores',VW-pad-8,pad+28);
   cx.font=fontBody(13); cx.fillStyle='#c8b890';
-  cx.fillText(`Stores — wood ${game.banked.wood} · food ${game.banked.food}`,VW-pad-8,pad+34);
-  if(game.zone==='wilds')
-    cx.fillText(`Carried — wood ${player.carried.wood} · food ${player.carried.food}`,VW-pad-8,pad+52);
-  cx.fillText(`Villagers: ${town.villagers.length}`,VW-pad-8,pad+(game.zone==='wilds'?70:52));
-  cx.fillText(`Huts: ${town.huts.filter(h=>h.repaired).length}/${town.huts.length}`,VW-pad-8,pad+(game.zone==='wilds'?88:70));
+  drawHudIcon('wood',rx+18,pad+38,0.85);
+  drawHudIcon('food',rx+18,pad+52,0.85);
+  cx.fillText(`${game.banked.wood} · ${game.banked.food}`,VW-pad-8,pad+46);
+  if(game.zone==='wilds'){
+    cx.font=fontBody(12); cx.fillStyle='rgba(200,184,144,0.65)';
+    cx.fillText('Carried',VW-pad-8,pad+62);
+    cx.font=fontBody(13); cx.fillStyle='#c8b890';
+    drawHudIcon('wood',rx+18,pad+72,0.8);
+    drawHudIcon('food',rx+18,pad+86,0.8);
+    cx.fillText(`${player.carried.wood} · ${player.carried.food}`,VW-pad-8,pad+80);
+  }
+  cx.fillText(`Villagers: ${town.villagers.length}`,VW-pad-8,pad+(game.zone==='wilds'?98:64));
+  cx.fillText(`Huts: ${town.huts.filter(h=>h.repaired).length}/${town.huts.length}`,VW-pad-8,pad+(game.zone==='wilds'?116:82));
   if(game.zone==='wilds'&&!isRoomCleared(currentRoom()))
-    cx.fillText(`Foes remain: ${roomAliveCount(currentRoom())}`,VW-pad-8,pad+106);
+    cx.fillText(`Foes remain: ${roomAliveCount(currentRoom())}`,VW-pad-8,pad+134);
   // lock-on reticle
   if(player.lock&&!player.lock.dead){
     const e=player.lock, sx=e.x-cam.x+VW/2, sy=e.y-cam.y+VH/2-e.r-24;
@@ -2355,10 +2646,16 @@ function drawWorld(){
   } else {
     const r=currentRoom(), px=roomPx(r);
     for(let ty=0;ty<r.th;ty++) for(let tx=0;tx<r.tw;tx++) drawTile(tx,ty,r.tiles[ty][tx],r.theme,game.time);
+    (r.decals||[]).forEach(d=>drawDecal(d,r.theme,game.time));
+    (r.wallProps||[]).forEach(p=>drawWallProp(p,r.theme,game.time));
     for(const side of ['w','e','n','s']) if(r.doors[side]) drawDoorFrame(r,side,game.time);
     if(r.campfire) drawRoomCampfire(r.campfire,r.theme,game.time);
     if(r.shrine) draws.push({y:tileCenter(r.shrine.tx,r.shrine.ty).y,f:()=>drawShrine(r.shrine,game.time)});
     if(r.cage) draws.push({y:tileCenter(r.cage.tx,r.cage.ty).y,f:()=>drawCage(r.cage)});
+    for(let ty=0;ty<r.th;ty++) for(let tx=0;tx<r.tw;tx++){
+      if(r.tiles[ty][tx].t===TT.WALL&&ty+1<r.th&&r.tiles[ty+1][tx].t===TT.FLOOR)
+        draws.push({y:(ty+1)*TILE_SZ,f:()=>drawWallLip(tx,ty,r,r.theme)});
+    }
     r.enemies.forEach(e=>{ if(!e.dead) draws.push({y:e.y,f:()=>drawEnemy(e,game.time)}); });
     dungeon.pickups.filter(p=>!p.room||p.room===dungeon.current).forEach(p=>draws.push({y:p.y,f:()=>drawPickup(p,game.time)}));
     // room edge shadow
@@ -2369,6 +2666,7 @@ function drawWorld(){
   draws.push({y:player.y,f:()=>drawPlayer(game.time)});
   draws.sort((a,b)=>a.y-b.y);
   draws.forEach(d=>d.f());
+  drawVfxDebris(ox,oy);
   drawAmbParts(ox,oy);
 
   for(const p of parts){ cx.globalAlpha=clamp(1-p.t/p.life,0,1); cx.fillStyle=p.col;
@@ -2403,7 +2701,13 @@ function drawWorld(){
       cg.addColorStop(0,'rgba(180,120,255,0.18)'); cg.addColorStop(1,'rgba(0,0,0,0)');
       cx.fillStyle=cg; cx.fillRect(0,0,VW,VH);
     }
+    const wardenP2=r.enemies.some(e=>e.kind==='warden'&&e.phase===2&&!e.dead);
+    if(wardenP2||r.roomType==='boss'){
+      cx.fillStyle=wardenP2?'rgba(40,8,28,0.28)':'rgba(20,12,30,0.1)';
+      cx.fillRect(0,0,VW,VH);
+    }
   }
+  if(game.zone==='wilds') drawWeather(currentRoom().theme,game.time);
   const tint2=game.zone==='town'?'rgba(50,35,70,0.08)':'rgba(10,12,30,0.12)';
   cx.fillStyle=tint2; cx.fillRect(0,0,VW,VH);
   const vg=cx.createRadialGradient(VW/2,VH/2,VH*0.3,VW/2,VH/2,VH*0.88);
@@ -2453,12 +2757,15 @@ function drawSettings(){
   cx.fillText(`Volume: ${Math.round(settings.volume*100)}%  (← →)`,VW/2,cy);
   cx.fillText(`Sound: ${settings.sfx?'ON':'OFF'}  (click)`,VW/2,cy+40);
   cx.fillText(`Screen shake: ${settings.shake?'ON':'OFF'}  (click)`,VW/2,cy+80);
-  cx.fillText('Replay intro  (click)',VW/2,cy+120);
-  cx.fillText('Export sprite atlas  (click)',VW/2,cy+160);
-  cx.fillStyle='#ffe9b0'; cx.fillText('Back  (click or ESC)',VW/2,cy+220);
+  cx.fillText(`CRT filter: ${settings.crt?'ON':'OFF'}  (click)`,VW/2,cy+120);
+  cx.fillText('Replay intro  (click)',VW/2,cy+160);
+  cx.fillText('Export sprite atlas  (click)',VW/2,cy+200);
+  cx.fillStyle='#ffe9b0'; cx.fillText('Back  (click or ESC)',VW/2,cy+260);
 }
 function drawJournal(){
   cx.fillStyle='rgba(8,6,16,0.88)'; cx.fillRect(0,0,VW,VH);
+  drawOrnateBorder(28);
+  drawHearthEmblem(VW/2,72,22);
   cx.textAlign='center';
   cx.font='bold 36px Georgia'; cx.fillStyle='#e8d8b0'; cx.fillText('WARDEN\'S JOURNAL',VW/2,48);
   cx.font='15px Georgia'; cx.fillStyle='#a898c0';
@@ -2482,7 +2789,9 @@ function drawTitle(){
     cx.fillStyle=`rgba(255,${140+Math.sin(i)*40|0},60,${a})`;
     cx.beginPath(); cx.arc(ex,ey,1.5+Math.sin(i)*1,0,TAU); cx.fill();
   }
-  drawFilmGrain();
+  if(!settings.crt) drawFilmGrain();
+  drawOrnateBorder(36);
+  drawHearthEmblem(VW/2,VH*0.18,28);
   cx.textAlign='center';
   cx.font=fontTitle(88); cx.fillStyle='rgba(0,0,0,0.45)';
   cx.fillText('DUSKHOLD',VW/2+3,VH*0.32+3);
@@ -2526,6 +2835,7 @@ function frame(now){
   let dt=Math.min((now-last)/1000,0.05); last=now;
   game.time+=dt;
   if(freezeT>0){ freezeT-=dt; dt*=0.05; }
+  else if(vfx.killSlowT>0) dt*=0.18;
   shakeT=Math.max(0,shakeT-dt); if(shakeT<=0)shakeMag=0;
 
   if(game.state==='cinema'){ updateCinema(dt); drawCinema(); return; }
@@ -2536,8 +2846,10 @@ function frame(now){
   if(game.state==='dead'){
     game.deadT+=dt;
     updateFX(dt);
+    updateVFX(dt);
     updateCam(dt);
     drawWorld(); drawDeath();
+    drawPostFX();
     if(game.deadT>3) respawn();
     return;
   }
@@ -2547,10 +2859,14 @@ function frame(now){
   if(game.zone==='wilds') updateEnemies(dt);
   updateTown(dt);
   updateFX(dt);
+  updateVFX(dt);
   updateCam(dt);
   drawWorld();
   drawHUD();
-  drawFilmGrain();
+  drawBossCard();
+  drawZoneTransition();
+  drawPostFX();
+  if(!settings.crt) drawFilmGrain();
   if(game.state==='play'){ saveAcc+=dt; if(saveAcc>12){ saveAcc=0; saveGame(); } }
 }
 cam.x=TOWN.w/2; cam.y=TOWN.h/2;
