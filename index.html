@@ -1,0 +1,968 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>DUSKHOLD</title>
+<style>
+  html,body{margin:0;padding:0;overflow:hidden;background:#0a0a12;height:100%;}
+  canvas{display:block;cursor:crosshair;}
+  #ui{position:fixed;inset:0;pointer-events:none;font-family:Georgia,'Times New Roman',serif;}
+</style>
+</head>
+<body>
+<canvas id="cv"></canvas>
+<div id="ui"></div>
+<script>
+'use strict';
+// ============================================================
+// DUSKHOLD v0 — a refuge against the dark
+// Town + expedition loop, Souls-style combat core.
+// ============================================================
+const cv = document.getElementById('cv');
+const cx = cv.getContext('2d');
+let VW = innerWidth, VH = innerHeight;
+function resize(){ VW = cv.width = innerWidth; VH = cv.height = innerHeight; }
+addEventListener('resize', resize); resize();
+
+// ---------- utils ----------
+const TAU = Math.PI*2;
+const clamp = (v,a,b)=>v<a?a:v>b?b:v;
+const lerp = (a,b,t)=>a+(b-a)*t;
+const dist = (a,b)=>Math.hypot(a.x-b.x,a.y-b.y);
+const angTo = (a,b)=>Math.atan2(b.y-a.y,b.x-a.x);
+function angDiff(a,b){ let d=(b-a)%TAU; if(d>Math.PI)d-=TAU; if(d<-Math.PI)d+=TAU; return d; }
+function mulberry32(s){ return function(){ s|=0; s=s+0x6D2B79F5|0; let t=Math.imul(s^s>>>15,1|s); t=t+Math.imul(t^t>>>7,61|t)^t; return ((t^t>>>14)>>>0)/4294967296; }; }
+
+// ---------- audio ----------
+let AC=null;
+function audioInit(){ if(!AC){ try{ AC=new (window.AudioContext||window.webkitAudioContext)(); }catch(e){} } }
+function noiseBuf(){ const b=AC.createBuffer(1,AC.sampleRate*0.3,AC.sampleRate); const d=b.getChannelData(0); for(let i=0;i<d.length;i++)d[i]=Math.random()*2-1; return b; }
+let _nb=null;
+function sfx(kind){
+  if(!AC) return;
+  const t=AC.currentTime;
+  const g=AC.createGain(); g.connect(AC.destination);
+  if(kind==='swing'||kind==='roll'){
+    if(!_nb)_nb=noiseBuf();
+    const s=AC.createBufferSource(); s.buffer=_nb;
+    const f=AC.createBiquadFilter(); f.type='bandpass';
+    f.frequency.setValueAtTime(kind==='swing'?900:400,t);
+    f.frequency.exponentialRampToValueAtTime(kind==='swing'?2200:900,t+0.12);
+    s.connect(f); f.connect(g);
+    g.gain.setValueAtTime(0.16,t); g.gain.exponentialRampToValueAtTime(0.001,t+0.15);
+    s.start(t); s.stop(t+0.16);
+  } else if(kind==='hit'||kind==='hitBig'){
+    const o=AC.createOscillator(); o.type='square';
+    o.frequency.setValueAtTime(kind==='hit'?160:90,t);
+    o.frequency.exponentialRampToValueAtTime(40,t+0.12);
+    o.connect(g);
+    g.gain.setValueAtTime(kind==='hit'?0.22:0.3,t); g.gain.exponentialRampToValueAtTime(0.001,t+0.14);
+    o.start(t); o.stop(t+0.15);
+  } else if(kind==='hurt'){
+    const o=AC.createOscillator(); o.type='sawtooth';
+    o.frequency.setValueAtTime(220,t); o.frequency.exponentialRampToValueAtTime(70,t+0.2);
+    o.connect(g); g.gain.setValueAtTime(0.22,t); g.gain.exponentialRampToValueAtTime(0.001,t+0.22);
+    o.start(t); o.stop(t+0.23);
+  } else if(kind==='pickup'){
+    const o=AC.createOscillator(); o.type='sine';
+    o.frequency.setValueAtTime(660,t); o.frequency.setValueAtTime(880,t+0.06);
+    o.connect(g); g.gain.setValueAtTime(0.12,t); g.gain.exponentialRampToValueAtTime(0.001,t+0.15);
+    o.start(t); o.stop(t+0.16);
+  } else if(kind==='drink'){
+    const o=AC.createOscillator(); o.type='sine';
+    o.frequency.setValueAtTime(300,t); o.frequency.linearRampToValueAtTime(520,t+0.5);
+    o.connect(g); g.gain.setValueAtTime(0.1,t); g.gain.exponentialRampToValueAtTime(0.001,t+0.6);
+    o.start(t); o.stop(t+0.62);
+  } else if(kind==='rescue'){
+    [523,659,784].forEach((f,i)=>{ const o=AC.createOscillator(); o.type='triangle';
+      o.frequency.value=f; const gg=AC.createGain(); o.connect(gg); gg.connect(AC.destination);
+      gg.gain.setValueAtTime(0.001,t+i*0.09); gg.gain.linearRampToValueAtTime(0.14,t+i*0.09+0.03);
+      gg.gain.exponentialRampToValueAtTime(0.001,t+i*0.09+0.4); o.start(t+i*0.09); o.stop(t+i*0.09+0.42); });
+  } else if(kind==='death'){
+    const o=AC.createOscillator(); o.type='sawtooth';
+    o.frequency.setValueAtTime(160,t); o.frequency.exponentialRampToValueAtTime(35,t+1.4);
+    const f=AC.createBiquadFilter(); f.type='lowpass'; f.frequency.value=500;
+    o.connect(f); f.connect(g);
+    g.gain.setValueAtTime(0.28,t); g.gain.exponentialRampToValueAtTime(0.001,t+1.5);
+    o.start(t); o.stop(t+1.55);
+  } else if(kind==='rest'){
+    [392,494,587,784].forEach((f,i)=>{ const o=AC.createOscillator(); o.type='sine';
+      o.frequency.value=f; const gg=AC.createGain(); o.connect(gg); gg.connect(AC.destination);
+      gg.gain.setValueAtTime(0.001,t+i*0.12); gg.gain.linearRampToValueAtTime(0.12,t+i*0.12+0.04);
+      gg.gain.exponentialRampToValueAtTime(0.001,t+i*0.12+0.6); o.start(t+i*0.12); o.stop(t+i*0.12+0.65); });
+  }
+}
+
+// ---------- input ----------
+const keys={};
+const mouse={x:VW/2,y:VH/2,down:false,rdown:false};
+addEventListener('keydown',e=>{
+  if(e.code==='Tab'||e.code==='Space') e.preventDefault();
+  keys[e.code]=true;
+  if(game.state==='title'&&(e.code==='Space'||e.code==='Enter')) startGame();
+});
+addEventListener('keyup',e=>{ keys[e.code]=false; });
+cv.addEventListener('mousemove',e=>{ mouse.x=e.clientX; mouse.y=e.clientY; });
+cv.addEventListener('mousedown',e=>{
+  audioInit();
+  if(game.state==='title'){ startGame(); return; }
+  if(e.button===0) mouse.down=true;
+  if(e.button===2) mouse.rdown=true;
+});
+cv.addEventListener('mouseup',e=>{ if(e.button===0)mouse.down=false; if(e.button===2)mouse.rdown=false; });
+cv.addEventListener('contextmenu',e=>e.preventDefault());
+
+// ---------- game state ----------
+const game = {
+  state:'title',       // title | play | dead
+  zone:'town',         // town | wilds
+  banked:{wood:0,food:0},
+  deadT:0,
+  msgs:[],             // {text,t,life}
+  jobTimer:0,
+  time:0,
+};
+function msg(text,life=3){ game.msgs.push({text,t:0,life}); if(game.msgs.length>4)game.msgs.shift(); }
+
+// worlds
+const TOWN={w:1500,h:1100}, WILDS={w:2600,h:1900};
+function worldSize(){ return game.zone==='town'?TOWN:WILDS; }
+
+// ---------- player ----------
+const player={
+  x:0,y:0,r:14,face:0,
+  hp:100,maxhp:100,st:100,maxst:100,stDelay:0,
+  state:'idle',t:0,combo:0,comboWindow:0,
+  rollDir:0,iframes:0,
+  atkAngle:0,atkHits:null,
+  flasks:3,maxFlasks:3,
+  carried:{wood:0,food:0},
+  lock:null,
+  hurtFlash:0,
+  stepT:0,
+};
+
+// ---------- feel ----------
+let freezeT=0, shakeT=0, shakeMag=0;
+function hitstop(s){ freezeT=Math.max(freezeT,s); }
+function shake(mag,t){ shakeMag=Math.max(shakeMag,mag); shakeT=Math.max(shakeT,t); }
+const parts=[];   // particles {x,y,vx,vy,t,life,col,r}
+const dmgNums=[]; // {x,y,v,t,txt,col}
+function spawnParts(x,y,n,col,spd=120,life=0.5){
+  for(let i=0;i<n;i++){ const a=Math.random()*TAU, s=spd*(0.3+Math.random()*0.9);
+    parts.push({x,y,vx:Math.cos(a)*s,vy:Math.sin(a)*s-40,t:0,life:life*(0.5+Math.random()*0.8),col,r:1.5+Math.random()*2.5}); }
+}
+function dmgNum(x,y,txt,col='#ffd7a0'){ dmgNums.push({x,y:y-24,v:-55,t:0,txt,col}); }
+
+// ---------- town entities ----------
+const town={
+  hearth:{x:TOWN.w/2,y:TOWN.h/2-40,r:26},
+  gate:{x:TOWN.w-60,y:TOWN.h/2,r:44},
+  woodpile:{x:TOWN.w/2-180,y:TOWN.h/2+120},
+  huts:[ {x:TOWN.w/2-260,y:TOWN.h/2-180}, {x:TOWN.w/2+220,y:TOWN.h/2-200}, {x:TOWN.w/2+280,y:TOWN.h/2+140} ],
+  villagers:[],
+  trees:[],
+};
+{ const rng=mulberry32(77);
+  for(let i=0;i<14;i++){ const a=rng()*TAU, d=420+rng()*220;
+    const x=clamp(TOWN.w/2+Math.cos(a)*d,60,TOWN.w-140), y=clamp(TOWN.h/2+Math.sin(a)*d,60,TOWN.h-60);
+    if(Math.hypot(x-town.gate.x,y-town.gate.y)>140) town.trees.push({x,y,r:15,decor:true}); } }
+const VNAMES=['Maren','Tobin','Isolde','Garrick','Petra','Aldous','Wren','Cassia'];
+
+// ---------- wilds entities ----------
+const wilds={ gate:{x:70,y:WILDS.h/2,r:44}, trees:[], rocks:[], camps:[], enemies:[], cages:[], pickups:[] };
+const rngW = mulberry32(1337);
+function buildWilds(){
+  wilds.trees.length=0; wilds.rocks.length=0; wilds.camps.length=0; wilds.enemies.length=0;
+  const rng=mulberry32(9001);
+  wilds.camps=[
+    {x:900,y:520},
+    {x:1750,y:1350},
+    {x:2150,y:640},
+  ];
+  // trees & rocks, avoiding camps and the gate corridor
+  for(let i=0;i<70;i++){
+    const x=140+rng()*(WILDS.w-280), y=100+rng()*(WILDS.h-200);
+    if(Math.hypot(x-wilds.gate.x,y-wilds.gate.y)<220) continue;
+    if(wilds.camps.some(c=>Math.hypot(x-c.x,y-c.y)<190)) continue;
+    wilds.trees.push({x,y,r:15,hp:3,shakeT:0});
+  }
+  for(let i=0;i<22;i++){
+    const x=140+rng()*(WILDS.w-280), y=100+rng()*(WILDS.h-200);
+    if(Math.hypot(x-wilds.gate.x,y-wilds.gate.y)<200) continue;
+    if(wilds.camps.some(c=>Math.hypot(x-c.x,y-c.y)<160)) continue;
+    wilds.rocks.push({x,y,r:13});
+  }
+  // enemies per camp
+  const layouts=[['marauder','marauder'],['marauder','marauder','brute'],['brute','marauder']];
+  wilds.camps.forEach((c,i)=>{
+    layouts[i].forEach((kind,j)=>{
+      const a=(j/layouts[i].length)*TAU+i, d=70+j*30;
+      wilds.enemies.push(makeEnemy(kind, c.x+Math.cos(a)*d, c.y+Math.sin(a)*d, c));
+    });
+  });
+}
+function makeEnemy(kind,x,y,camp){
+  const def = kind==='brute'
+    ? {r:20,speed:78,hp:120,dmg:32,aggroR:270,atkRange:92,windup:0.95,strike:0.30,recover:1.2,flinch:false,col:'#7a4a3a',reach:110}
+    : {r:14,speed:135,hp:45,dmg:16,aggroR:290,atkRange:76,windup:0.52,strike:0.22,recover:0.78,flinch:true,col:'#5a6a4a',reach:92};
+  return {kind,x,y,camp,home:{x,y},...def,maxhp:def.hp,state:'idle',t:0,face:Math.random()*TAU,
+          atkAngle:0,hitDone:false,flash:0,wanderT:1+Math.random()*2,circleDir:Math.random()<0.5?1:-1,strafeT:0,dead:false};
+}
+// cages with captives (finite — 2 souls to rescue)
+let cagesBroken=0;
+function buildCages(){
+  wilds.cages=[];
+  if(cagesBroken<1) wilds.cages.push({x:1030,y:430,hp:3,r:18,shakeT:0});
+  if(cagesBroken<2) wilds.cages.push({x:2260,y:730,hp:3,r:18,shakeT:0});
+}
+buildWilds(); buildCages();
+
+// ---------- start / respawn / travel ----------
+function startGame(){
+  audioInit();
+  game.state='play'; game.zone='town';
+  player.x=town.hearth.x; player.y=town.hearth.y+80;
+  msg('Duskhold. What remains of it is yours to rebuild.',5);
+  msg('Head through the EAST GATE to scavenge the wilds.',5);
+}
+function respawn(){
+  game.state='play'; game.zone='town';
+  player.x=town.hearth.x; player.y=town.hearth.y+80;
+  player.hp=player.maxhp; player.st=player.maxst; player.flasks=player.maxFlasks;
+  player.state='idle'; player.lock=null; player.iframes=0;
+  player.carried={wood:0,food:0};
+  buildWilds(); buildCages();
+  msg('You wake by the hearth. The wilds have grown bold again.',4);
+}
+function travel(){
+  player.lock=null;
+  if(game.zone==='town'){
+    game.zone='wilds';
+    player.x=wilds.gate.x+70; player.y=wilds.gate.y;
+    msg('The dusk wilds. Watch your stamina.',3.5);
+  } else {
+    game.zone='town';
+    player.x=town.gate.x-70; player.y=town.gate.y;
+    const c=player.carried;
+    if(c.wood||c.food){
+      game.banked.wood+=c.wood; game.banked.food+=c.food;
+      msg(`Banked ${c.wood?c.wood+' wood':''}${c.wood&&c.food?', ':''}${c.food?c.food+' food':''}.`,3.5);
+      player.carried={wood:0,food:0};
+      sfx('pickup');
+    }
+  }
+}
+function restAtHearth(){
+  player.hp=player.maxhp; player.flasks=player.maxFlasks; player.st=player.maxst;
+  buildWilds();
+  sfx('rest');
+  msg('The hearth warms you. Flasks refilled — but the wilds stir anew.',4);
+}
+
+// ---------- combat helpers ----------
+function trySpend(cost){
+  if(player.st<=0) return false;
+  player.st=Math.max(0,player.st-cost); player.stDelay=0.65; return true;
+}
+function aimAngle(){
+  if(player.lock&&!player.lock.dead) return angTo(player,player.lock);
+  const wx=mouse.x+cam.x-VW/2, wy=mouse.y+cam.y-VH/2;
+  return Math.atan2(wy-player.y,wx-player.x);
+}
+function playerAttackCheck(range,arc,dmg,heavy){
+  const targets=[];
+  if(game.zone==='wilds'){
+    for(const e of wilds.enemies){ if(e.dead) continue;
+      if(dist(player,e)<range+e.r && Math.abs(angDiff(player.atkAngle,angTo(player,e)))<arc) targets.push(e); }
+    for(const t of wilds.trees){ if(t.hp<=0) continue;
+      if(dist(player,t)<range+t.r && Math.abs(angDiff(player.atkAngle,angTo(player,t)))<arc) targets.push(t); }
+    for(const c of wilds.cages){
+      if(dist(player,c)<range+c.r && Math.abs(angDiff(player.atkAngle,angTo(player,c)))<arc) targets.push(c); }
+  }
+  for(const tgt of targets){
+    if(player.atkHits.has(tgt)) continue;
+    player.atkHits.add(tgt);
+    if(tgt.kind){ // enemy
+      tgt.hp-=dmg; tgt.flash=0.12;
+      const kb=heavy?170:90, a=angTo(player,tgt);
+      tgt.x+=Math.cos(a)*kb*0.16; tgt.y+=Math.sin(a)*kb*0.16;
+      spawnParts(tgt.x,tgt.y,heavy?14:8,'#c03030',heavy?190:130);
+      dmgNum(tgt.x,tgt.y,Math.round(dmg));
+      if(tgt.state==='idle'||tgt.state==='chase') { tgt.state='chase'; }
+      if(tgt.hp<=0){
+        tgt.dead=true; hitstop(0.12); shake(7,0.22); sfx('hitBig');
+        spawnParts(tgt.x,tgt.y,22,'#902020',210,0.8);
+        const drops=tgt.kind==='brute'?2:1;
+        for(let i=0;i<drops;i++) wilds.pickups.push({type:'food',x:tgt.x+(Math.random()*30-15),y:tgt.y+(Math.random()*30-15),bob:Math.random()*TAU});
+        if(player.lock===tgt) player.lock=null;
+      } else {
+        hitstop(heavy?0.09:0.06); shake(heavy?5:3,0.14); sfx('hit');
+        if(tgt.flinch&&!heavy===false||tgt.flinch){ if(tgt.flinch){ tgt.state='hurt'; tgt.t=0; } }
+        else if(heavy&&tgt.kind==='brute'){ /* brute shrugs lights, staggers on heavy */ tgt.state='hurt'; tgt.t=0; }
+      }
+    } else if(tgt.hp!==undefined){ // tree or cage
+      tgt.hp--; tgt.shakeT=0.25;
+      const isCage = wilds.cages.includes(tgt);
+      spawnParts(tgt.x,tgt.y-10,7,isCage?'#b8a888':'#8a6a3a',110);
+      sfx('hit'); hitstop(0.04);
+      if(tgt.hp<=0){
+        if(isCage){
+          wilds.cages.splice(wilds.cages.indexOf(tgt),1);
+          cagesBroken++;
+          const name=VNAMES[town.villagers.length%VNAMES.length];
+          town.villagers.push({name,x:town.hearth.x+(Math.random()*160-80),y:town.hearth.y+90+Math.random()*60,
+                               tx:0,ty:0,wt:0,job:null});
+          sfx('rescue'); shake(4,0.2);
+          msg(`You break the cage — ${name} flees to Duskhold! (${town.villagers.length} villager${town.villagers.length>1?'s':''})`,5);
+          spawnParts(tgt.x,tgt.y,18,'#ffe9b0',150,0.9);
+        } else {
+          for(let i=0;i<2+Math.floor(Math.random()*2);i++)
+            wilds.pickups.push({type:'wood',x:tgt.x+(Math.random()*34-17),y:tgt.y+(Math.random()*34-17),bob:Math.random()*TAU});
+          spawnParts(tgt.x,tgt.y,14,'#6a4a2a',150,0.7);
+        }
+      }
+    }
+  }
+}
+function hurtPlayer(dmg,from){
+  if(player.iframes>0||game.state!=='play') return;
+  if(player.state==='roll') return;
+  player.hp-=dmg; player.hurtFlash=0.25; player.iframes=0.5;
+  sfx('hurt'); hitstop(0.08); shake(9,0.3);
+  spawnParts(player.x,player.y,12,'#d04040',160);
+  dmgNum(player.x,player.y,Math.round(dmg),'#ff6a5a');
+  const a=from?angTo(from,player):player.face+Math.PI;
+  player.x+=Math.cos(a)*26; player.y+=Math.sin(a)*26;
+  if(player.hp<=0){
+    player.hp=0; game.state='dead'; game.deadT=0; sfx('death');
+    const lost=player.carried.wood+player.carried.food;
+    if(lost>0) msg(`${lost} carried resources lost to the dusk.`,4);
+  } else if(player.state!=='roll'){
+    player.state='hurt'; player.t=0;
+  }
+}
+
+// ---------- update: player ----------
+function updatePlayer(dt){
+  player.t+=dt;
+  player.iframes=Math.max(0,player.iframes-dt);
+  player.hurtFlash=Math.max(0,player.hurtFlash-dt);
+  player.comboWindow=Math.max(0,player.comboWindow-dt);
+  // stamina regen
+  player.stDelay-=dt;
+  if(player.stDelay<=0&&player.state!=='attack'&&player.state!=='heavy')
+    player.st=Math.min(player.maxst,player.st+46*dt);
+
+  // lock-on toggle
+  if(keys['Tab']||keys['KeyQ']){
+    keys['Tab']=keys['KeyQ']=false;
+    if(player.lock){ player.lock=null; }
+    else if(game.zone==='wilds'){
+      let best=null,bd=460;
+      for(const e of wilds.enemies){ if(e.dead)continue; const d=dist(player,e); if(d<bd){bd=d;best=e;} }
+      player.lock=best;
+      if(!best) msg('No foe in reach.',1.2);
+    }
+  }
+  if(player.lock&&(player.lock.dead||dist(player,player.lock)>620)) player.lock=null;
+
+  // movement intent
+  let mx=0,my=0;
+  if(keys['KeyW']||keys['ArrowUp'])my--;
+  if(keys['KeyS']||keys['ArrowDown'])my++;
+  if(keys['KeyA']||keys['ArrowLeft'])mx--;
+  if(keys['KeyD']||keys['ArrowRight'])mx++;
+  const mlen=Math.hypot(mx,my); if(mlen>0){mx/=mlen;my/=mlen;}
+
+  const S=player.state;
+  if(S==='idle'){
+    const spd=215;
+    player.x+=mx*spd*dt; player.y+=my*spd*dt;
+    if(mlen>0){ player.stepT+=dt; if(player.stepT>0.22){player.stepT=0; spawnParts(player.x,player.y+10,1,'#3a3a4a',30,0.4);} }
+    player.face = player.lock&&!player.lock.dead ? angTo(player,player.lock) : (mlen>0&&!player.lock?Math.atan2(my,mx):aimAngle());
+    // actions
+    if(keys['Space']){ keys['Space']=false;
+      if(trySpend(25)){ player.state='roll'; player.t=0; player.iframes=0.30;
+        player.rollDir = mlen>0?Math.atan2(my,mx):player.face;
+        sfx('roll'); spawnParts(player.x,player.y+8,6,'#4a4a5c',70,0.4); } }
+    else if(mouse.down||keys['KeyJ']){ mouse.down=false; keys['KeyJ']=false;
+      if(trySpend(17)){ player.state='attack'; player.t=0;
+        player.combo = player.comboWindow>0 ? (player.combo+1)%2 : 0;
+        player.atkAngle=aimAngle(); player.face=player.atkAngle; player.atkHits=new Set();
+        player.x+=Math.cos(player.atkAngle)*10; player.y+=Math.sin(player.atkAngle)*10;
+        sfx('swing'); } }
+    else if(mouse.rdown||keys['KeyK']){ mouse.rdown=false; keys['KeyK']=false;
+      if(trySpend(34)){ player.state='heavy'; player.t=0;
+        player.atkAngle=aimAngle(); player.face=player.atkAngle; player.atkHits=new Set(); } }
+    else if(keys['KeyF']){ keys['KeyF']=false;
+      if(player.flasks>0&&player.hp<player.maxhp){ player.flasks--; player.state='drink'; player.t=0; sfx('drink'); }
+      else if(player.flasks<=0) msg('Your flask is empty. Rest at the hearth.',2); }
+    else if(keys['KeyE']){ keys['KeyE']=false; interact(); }
+  }
+  else if(S==='roll'){
+    const p=player.t/0.38, spd=430*(1-p*0.45);
+    player.x+=Math.cos(player.rollDir)*spd*dt; player.y+=Math.sin(player.rollDir)*spd*dt;
+    if(player.t>=0.38){ player.state='idle'; }
+  }
+  else if(S==='attack'){
+    const DUR=0.32;
+    if(player.t>=0.10&&player.t<=0.20) playerAttackCheck(78,1.15,player.combo===1?15:12,false);
+    if(player.t>=DUR){ player.state='idle'; player.comboWindow=0.45; }
+  }
+  else if(S==='heavy'){
+    const DUR=0.74;
+    if(player.t>=0.40&&player.t<0.44){ player.x+=Math.cos(player.atkAngle)*260*dt*8; player.y+=Math.sin(player.atkAngle)*260*dt*8; }
+    if(player.t>=0.44&&player.t<=0.58) playerAttackCheck(100,1.35,30,true);
+    if(player.t>=DUR){ player.state='idle'; }
+  }
+  else if(S==='drink'){
+    player.x+=mx*80*dt; player.y+=my*80*dt;
+    if(player.t>=0.9){ player.state='idle'; player.hp=Math.min(player.maxhp,player.hp+45);
+      spawnParts(player.x,player.y-10,10,'#ffb040',90,0.7); dmgNum(player.x,player.y,'+45','#7ad07a'); }
+  }
+  else if(S==='hurt'){
+    if(player.t>=0.28) player.state='idle';
+  }
+
+  // collide with props
+  const props = game.zone==='town'
+    ? [...town.trees, {x:town.hearth.x,y:town.hearth.y,r:22}, ...town.huts.map(h=>({x:h.x,y:h.y,r:38}))]
+    : [...wilds.trees.filter(t=>t.hp>0), ...wilds.rocks, ...wilds.cages];
+  for(const p of props){
+    const d=dist(player,p), min=player.r+p.r-4;
+    if(d<min&&d>0.01){ const a=angTo(p,player); player.x=p.x+Math.cos(a)*min; player.y=p.y+Math.sin(a)*min; }
+  }
+  const ws=worldSize();
+  player.x=clamp(player.x,20,ws.w-20); player.y=clamp(player.y,20,ws.h-20);
+}
+
+function interact(){
+  if(game.zone==='town'){
+    if(dist(player,town.gate)<80){ travel(); return; }
+    if(dist(player,town.hearth)<70){ restAtHearth(); return; }
+    for(const v of town.villagers){
+      if(dist(player,v)<50){
+        if(v.job===null){ v.job='wood'; msg(`${v.name} takes up the axe. (+1 wood / 8s while assigned)`,3.5); }
+        else { v.job=null; msg(`${v.name} rests.`,2); }
+        return;
+      }
+    }
+  } else {
+    if(dist(player,wilds.gate)<80){ travel(); return; }
+  }
+}
+
+// ---------- update: enemies ----------
+function updateEnemies(dt){
+  for(const e of wilds.enemies){
+    if(e.dead) continue;
+    e.t+=dt; e.flash=Math.max(0,e.flash-dt);
+    const dp=dist(e,player);
+    switch(e.state){
+      case 'idle':
+        e.wanderT-=dt;
+        if(e.wanderT<=0){ e.wanderT=1.5+Math.random()*2.5; e.face=Math.random()*TAU; }
+        e.x+=Math.cos(e.face)*e.speed*0.25*dt; e.y+=Math.sin(e.face)*e.speed*0.25*dt;
+        if(dist(e,e.camp)>170) e.face=angTo(e,e.camp);
+        if(dp<e.aggroR){ e.state='chase'; }
+        break;
+      case 'chase': {
+        if(dist(e,e.camp)>560){ e.state='leash'; break; }
+        e.face=angTo(e,player);
+        if(dp>e.atkRange*0.92){
+          e.x+=Math.cos(e.face)*e.speed*dt; e.y+=Math.sin(e.face)*e.speed*dt;
+        } else {
+          // in range: sometimes circle before committing
+          e.strafeT-=dt;
+          if(e.strafeT<=0){
+            if(Math.random()<(e.kind==='marauder'?0.4:0.15)){
+              e.strafeT=0.5+Math.random()*0.5; e.circleDir=Math.random()<0.5?1:-1;
+            } else { e.state='windup'; e.t=0; e.atkAngle=angTo(e,player); }
+          } else {
+            const ca=e.face+Math.PI/2*e.circleDir;
+            e.x+=Math.cos(ca)*e.speed*0.6*dt; e.y+=Math.sin(ca)*e.speed*0.6*dt;
+          }
+        }
+        break; }
+      case 'windup':
+        e.face=lerp(e.face,angTo(e,player),0.06); // slight tracking, escapable
+        e.atkAngle=e.face;
+        if(e.t>=e.windup){ e.state='strike'; e.t=0; e.hitDone=false; sfx('swing');
+          const lun=e.kind==='marauder'?150:60;
+          e.x+=Math.cos(e.atkAngle)*lun*0.14; e.y+=Math.sin(e.atkAngle)*lun*0.14; }
+        break;
+      case 'strike':
+        if(!e.hitDone&&e.t>=e.strike*0.25){
+          if(dist(e,player)<e.reach+player.r && Math.abs(angDiff(e.atkAngle,angTo(e,player)))<1.05){
+            e.hitDone=true; hurtPlayer(e.dmg,e);
+          }
+        }
+        if(e.t>=e.strike){ e.state='recover'; e.t=0; }
+        break;
+      case 'recover':
+        if(e.t>=e.recover){ e.state='chase'; e.strafeT=0; }
+        break;
+      case 'hurt':
+        if(e.t>=0.32){ e.state='chase'; e.t=0; }
+        break;
+      case 'leash':
+        e.face=angTo(e,e.camp);
+        e.x+=Math.cos(e.face)*e.speed*1.1*dt; e.y+=Math.sin(e.face)*e.speed*1.1*dt;
+        e.hp=Math.min(e.maxhp,e.hp+30*dt);
+        if(dist(e,e.camp)<120){ e.state='idle'; }
+        break;
+    }
+    // separation from other enemies
+    for(const o of wilds.enemies){ if(o===e||o.dead)continue;
+      const d=dist(e,o),min=e.r+o.r;
+      if(d<min&&d>0.01){ const a=angTo(o,e); e.x+=Math.cos(a)*(min-d)*0.5; e.y+=Math.sin(a)*(min-d)*0.5; } }
+    e.x=clamp(e.x,20,WILDS.w-20); e.y=clamp(e.y,20,WILDS.h-20);
+  }
+}
+
+// ---------- update: town sim ----------
+function updateTown(dt){
+  // villager job production runs regardless of zone
+  const workers=town.villagers.filter(v=>v.job==='wood').length;
+  if(workers>0){
+    game.jobTimer+=dt*workers;
+    while(game.jobTimer>=8){ game.jobTimer-=8; game.banked.wood++; if(game.zone==='town') spawnParts(town.woodpile.x,town.woodpile.y-8,4,'#8a6a3a',60,0.5); }
+  }
+  if(game.zone!=='town') return;
+  for(const v of town.villagers){
+    const anchor = v.job==='wood'?town.woodpile:town.hearth;
+    v.wt-=dt;
+    if(v.wt<=0){ v.wt=2+Math.random()*3;
+      v.tx=anchor.x+(Math.random()*160-80); v.ty=anchor.y+40+(Math.random()*100-30); }
+    const d=Math.hypot(v.tx-v.x,v.ty-v.y);
+    if(d>6){ const a=Math.atan2(v.ty-v.y,v.tx-v.x); v.x+=Math.cos(a)*46*dt; v.y+=Math.sin(a)*46*dt; }
+  }
+}
+
+// ---------- update: pickups/particles ----------
+function updateFX(dt){
+  if(game.zone==='wilds'){
+    for(let i=wilds.pickups.length-1;i>=0;i--){
+      const p=wilds.pickups[i]; p.bob+=dt*4;
+      const d=dist(p,player);
+      if(d<80){ const a=angTo(p,player); p.x+=Math.cos(a)*260*dt; p.y+=Math.sin(a)*260*dt; }
+      if(d<22){ wilds.pickups.splice(i,1); player.carried[p.type]++; sfx('pickup');
+        dmgNum(player.x,player.y,'+1 '+p.type,p.type==='wood'?'#c09a5a':'#8ad07a'); }
+    }
+    for(const t of wilds.trees) t.shakeT=Math.max(0,t.shakeT-dt);
+    for(const c of wilds.cages) c.shakeT=Math.max(0,(c.shakeT||0)-dt);
+  }
+  for(let i=parts.length-1;i>=0;i--){ const p=parts[i]; p.t+=dt;
+    p.x+=p.vx*dt; p.y+=p.vy*dt; p.vy+=240*dt; p.vx*=0.94;
+    if(p.t>=p.life) parts.splice(i,1); }
+  for(let i=dmgNums.length-1;i>=0;i--){ const d=dmgNums[i]; d.t+=dt; d.y+=d.v*dt; d.v*=0.92;
+    if(d.t>1) dmgNums.splice(i,1); }
+  for(let i=game.msgs.length-1;i>=0;i--){ const m=game.msgs[i]; m.t+=dt; if(m.t>m.life) game.msgs.splice(i,1); }
+}
+
+// ---------- camera ----------
+const cam={x:0,y:0};
+function updateCam(dt){
+  let tx=player.x, ty=player.y;
+  if(player.lock&&!player.lock.dead){ tx=lerp(player.x,player.lock.x,0.28); ty=lerp(player.y,player.lock.y,0.28); }
+  const ws=worldSize();
+  tx=clamp(tx,VW/2-60,ws.w-VW/2+60); ty=clamp(ty,VH/2-60,ws.h-VH/2+60);
+  cam.x=lerp(cam.x,tx,1-Math.pow(0.001,dt)); cam.y=lerp(cam.y,ty,1-Math.pow(0.001,dt));
+}
+
+// ---------- ground pre-render ----------
+function makeGround(w,h,base,dot1,dot2,seed){
+  const c=document.createElement('canvas'); c.width=w; c.height=h;
+  const g=c.getContext('2d'); const rng=mulberry32(seed);
+  g.fillStyle=base; g.fillRect(0,0,w,h);
+  for(let i=0;i<w*h/900;i++){ g.fillStyle=rng()<0.5?dot1:dot2; g.globalAlpha=0.25+rng()*0.3;
+    const x=rng()*w,y=rng()*h,r=1+rng()*3; g.beginPath(); g.arc(x,y,r,0,TAU); g.fill(); }
+  g.globalAlpha=1;
+  return c;
+}
+const groundTown = makeGround(TOWN.w,TOWN.h,'#2e3226','#3a4030','#262b20',42);
+const groundWilds = makeGround(WILDS.w,WILDS.h,'#22242e','#2a2d3a','#1c1e26',43);
+// worn path in town
+{ const g=groundTown.getContext('2d');
+  g.strokeStyle='#3f3a2c'; g.lineWidth=52; g.lineCap='round'; g.globalAlpha=0.8;
+  g.beginPath(); g.moveTo(town.hearth.x,town.hearth.y+30); g.lineTo(town.gate.x-20,town.gate.y); g.stroke(); g.globalAlpha=1; }
+
+// ---------- drawing ----------
+function drawShadow(x,y,r){ cx.fillStyle='rgba(0,0,0,0.35)'; cx.beginPath(); cx.ellipse(x,y+4,r,r*0.45,0,0,TAU); cx.fill(); }
+
+function drawTree(t){
+  const sh=t.shakeT?Math.sin(t.shakeT*60)*3*t.shakeT*4:0;
+  drawShadow(t.x,t.y+4,16);
+  cx.fillStyle='#4a3421'; cx.fillRect(t.x-4+sh*0.4,t.y-16,8,22);
+  const dead = t.hp!==undefined&&t.hp<3&&!t.decor;
+  cx.fillStyle= game.zone==='town'?'#3d5a35':'#33424f';
+  cx.beginPath(); cx.arc(t.x+sh,t.y-30,20,0,TAU); cx.fill();
+  cx.fillStyle= game.zone==='town'?'#476a3d':'#3c4e5c';
+  cx.beginPath(); cx.arc(t.x-8+sh,t.y-22,14,0,TAU); cx.arc(t.x+9+sh,t.y-24,13,0,TAU); cx.fill();
+  if(dead){ cx.fillStyle='rgba(0,0,0,0.18)'; cx.beginPath(); cx.arc(t.x+sh,t.y-27,20,0,TAU); cx.fill(); }
+}
+function drawRock(r){
+  drawShadow(r.x,r.y+3,13);
+  cx.fillStyle='#4a4c58'; cx.beginPath();
+  cx.moveTo(r.x-13,r.y+4); cx.lineTo(r.x-8,r.y-10); cx.lineTo(r.x+3,r.y-13); cx.lineTo(r.x+13,r.y-3); cx.lineTo(r.x+10,r.y+5); cx.closePath(); cx.fill();
+  cx.fillStyle='#5a5c6a'; cx.beginPath(); cx.moveTo(r.x-8,r.y-10); cx.lineTo(r.x+3,r.y-13); cx.lineTo(r.x+5,r.y-4); cx.lineTo(r.x-4,r.y-2); cx.closePath(); cx.fill();
+}
+function drawHut(h){
+  drawShadow(h.x,h.y+22,42);
+  cx.fillStyle='#4e3d2b'; cx.fillRect(h.x-34,h.y-14,68,38);
+  cx.fillStyle='#3a2d1f'; cx.fillRect(h.x-7,h.y+2,14,22);
+  cx.fillStyle='#6a4a30'; cx.beginPath();
+  cx.moveTo(h.x-42,h.y-12); cx.lineTo(h.x,h.y-46); cx.lineTo(h.x+42,h.y-12); cx.closePath(); cx.fill();
+  cx.fillStyle='#7a5a3a'; cx.beginPath(); cx.moveTo(h.x-42,h.y-12); cx.lineTo(h.x,h.y-46); cx.lineTo(h.x,h.y-40); cx.lineTo(h.x-36,h.y-10); cx.closePath(); cx.fill();
+}
+function drawHearth(hs,time){
+  drawShadow(hs.x,hs.y+8,26);
+  cx.fillStyle='#3c3e48';
+  for(let i=0;i<7;i++){ const a=i/7*TAU; cx.beginPath(); cx.arc(hs.x+Math.cos(a)*20,hs.y+Math.sin(a)*10,7,0,TAU); cx.fill(); }
+  const fl=1+Math.sin(time*9)*0.15+Math.sin(time*23)*0.08;
+  const gr=cx.createRadialGradient(hs.x,hs.y-8,2,hs.x,hs.y-8,60*fl);
+  gr.addColorStop(0,'rgba(255,190,80,0.9)'); gr.addColorStop(0.4,'rgba(255,120,40,0.35)'); gr.addColorStop(1,'rgba(255,90,20,0)');
+  cx.fillStyle=gr; cx.beginPath(); cx.arc(hs.x,hs.y-8,60*fl,0,TAU); cx.fill();
+  cx.fillStyle='#ffcf70'; cx.beginPath();
+  cx.moveTo(hs.x-8,hs.y); cx.quadraticCurveTo(hs.x-4,hs.y-18*fl,hs.x,hs.y-24*fl);
+  cx.quadraticCurveTo(hs.x+5,hs.y-14*fl,hs.x+8,hs.y); cx.closePath(); cx.fill();
+  cx.fillStyle='#fff0b0'; cx.beginPath();
+  cx.moveTo(hs.x-4,hs.y); cx.quadraticCurveTo(hs.x-1,hs.y-10*fl,hs.x,hs.y-13*fl);
+  cx.quadraticCurveTo(hs.x+2,hs.y-8*fl,hs.x+4,hs.y); cx.closePath(); cx.fill();
+}
+function drawGate(g2,label){
+  drawShadow(g2.x,g2.y+30,40);
+  cx.fillStyle='#55402a'; cx.fillRect(g2.x-34,g2.y-52,10,84); cx.fillRect(g2.x+24,g2.y-52,10,84);
+  cx.fillStyle='#6a5236'; cx.fillRect(g2.x-40,g2.y-60,80,12);
+  cx.fillStyle='#c8b890'; cx.font='13px Georgia'; cx.textAlign='center';
+  cx.fillText(label,g2.x,g2.y-70);
+}
+function drawCage(c){
+  const sh=c.shakeT?Math.sin(c.shakeT*70)*3:0;
+  drawShadow(c.x,c.y+10,18);
+  cx.fillStyle='#2a2018'; cx.fillRect(c.x-18+sh,c.y-30,36,42);
+  cx.strokeStyle='#8a7a5a'; cx.lineWidth=3;
+  for(let i=-1;i<=1;i++){ cx.beginPath(); cx.moveTo(c.x+i*11+sh,c.y-30); cx.lineTo(c.x+i*11+sh,c.y+12); cx.stroke(); }
+  cx.strokeRect(c.x-18+sh,c.y-30,36,42);
+  // captive silhouette
+  cx.fillStyle='#c9a878'; cx.beginPath(); cx.arc(c.x+sh,c.y-16,5,0,TAU); cx.fill();
+  cx.fillStyle='#7a6a52'; cx.fillRect(c.x-5+sh,c.y-11,10,16);
+}
+function drawWoodpile(w){
+  drawShadow(w.x,w.y+8,20);
+  cx.fillStyle='#6a4a2a';
+  for(let r=0;r<2;r++) for(let i=0;i<3-r;i++){
+    cx.beginPath(); cx.arc(w.x-12+i*12+r*6,w.y-r*9,6,0,TAU); cx.fill(); }
+  cx.fillStyle='#8a6a42';
+  for(let r=0;r<2;r++) for(let i=0;i<3-r;i++){
+    cx.beginPath(); cx.arc(w.x-12+i*12+r*6,w.y-r*9,3,0,TAU); cx.fill(); }
+}
+function drawCampfire(c,time){
+  drawShadow(c.x,c.y+4,14);
+  cx.fillStyle='#33333c';
+  for(let i=0;i<5;i++){ const a=i/5*TAU; cx.beginPath(); cx.arc(c.x+Math.cos(a)*10,c.y+Math.sin(a)*5,4,0,TAU); cx.fill(); }
+  const fl=1+Math.sin(time*11+c.x)*0.2;
+  const gr=cx.createRadialGradient(c.x,c.y-4,1,c.x,c.y-4,34*fl);
+  gr.addColorStop(0,'rgba(200,120,255,0.55)'); gr.addColorStop(1,'rgba(140,60,220,0)');
+  cx.fillStyle=gr; cx.beginPath(); cx.arc(c.x,c.y-4,34*fl,0,TAU); cx.fill();
+  cx.fillStyle='#c48aff'; cx.beginPath();
+  cx.moveTo(c.x-4,c.y); cx.quadraticCurveTo(c.x-2,c.y-9*fl,c.x,c.y-13*fl);
+  cx.quadraticCurveTo(c.x+3,c.y-7*fl,c.x+4,c.y); cx.closePath(); cx.fill();
+}
+function drawVillager(v,time){
+  drawShadow(v.x,v.y+8,10);
+  const bob=Math.sin(time*5+v.x)*1.2;
+  cx.fillStyle='#5a6a7a'; cx.fillRect(v.x-6,v.y-14+bob,12,20);
+  cx.fillStyle='#d8b088'; cx.beginPath(); cx.arc(v.x,v.y-20+bob,6,0,TAU); cx.fill();
+  cx.fillStyle='#4a3a2a'; cx.beginPath(); cx.arc(v.x,v.y-23+bob,5.5,Math.PI,0); cx.fill();
+  if(v.job==='wood'){ // little axe
+    cx.strokeStyle='#7a5a3a'; cx.lineWidth=2.5;
+    cx.beginPath(); cx.moveTo(v.x+7,v.y-8+bob); cx.lineTo(v.x+13,v.y-18+bob); cx.stroke();
+    cx.fillStyle='#9aa2ae'; cx.fillRect(v.x+10,v.y-22+bob,7,5);
+  }
+  cx.fillStyle='#c8b890'; cx.font='11px Georgia'; cx.textAlign='center';
+  cx.fillText(v.name+(v.job==='wood'?' — woodcutter':''),v.x,v.y-32+bob);
+}
+function drawEnemy(e,time){
+  drawShadow(e.x,e.y+e.r*0.6,e.r+2);
+  const big=e.kind==='brute';
+  // telegraph arc during windup
+  if(e.state==='windup'){
+    const p=e.t/e.windup;
+    cx.fillStyle=`rgba(255,60,40,${0.12+p*0.22})`;
+    cx.beginPath(); cx.moveTo(e.x,e.y);
+    cx.arc(e.x,e.y,e.reach+player.r,e.atkAngle-1.0,e.atkAngle+1.0); cx.closePath(); cx.fill();
+    cx.strokeStyle=`rgba(255,80,50,${0.4+p*0.5})`; cx.lineWidth=2; cx.stroke();
+  }
+  const flash=e.flash>0;
+  const wind=e.state==='windup'?Math.sin(e.t*30)*0.5+0.5:0;
+  // body
+  cx.save(); cx.translate(e.x,e.y);
+  const lean = e.state==='strike'?0.25:(e.state==='windup'?-0.15:0);
+  cx.rotate(Math.cos(e.face)>=0?lean:-lean);
+  cx.fillStyle= flash?'#ffffff':(e.state==='windup'&&wind>0.5?'#a05040':e.col);
+  if(big){
+    cx.beginPath(); cx.arc(0,-8,e.r,0,TAU); cx.fill();
+    cx.fillStyle=flash?'#fff':'#8a5a48'; cx.beginPath(); cx.arc(0,-e.r-8,e.r*0.55,0,TAU); cx.fill();
+    // club
+    cx.save(); cx.rotate(e.face);
+    cx.fillStyle='#5a4028'; cx.fillRect(e.r-4,-4,26,8);
+    cx.fillStyle='#4a3420'; cx.beginPath(); cx.arc(e.r+26,0,9,0,TAU); cx.fill();
+    cx.restore();
+  } else {
+    cx.beginPath(); cx.arc(0,-6,e.r,0,TAU); cx.fill();
+    cx.fillStyle=flash?'#fff':'#c9a878'; cx.beginPath(); cx.arc(0,-e.r-6,e.r*0.5,0,TAU); cx.fill();
+    cx.fillStyle=flash?'#eee':'#3a3228'; cx.beginPath(); cx.arc(0,-e.r-9,e.r*0.5,Math.PI,0); cx.fill();
+    // blade
+    cx.save(); cx.rotate(e.face);
+    cx.fillStyle='#aab2be'; cx.fillRect(e.r-2,-2,20,4);
+    cx.restore();
+  }
+  cx.restore();
+  // strike slash fx
+  if(e.state==='strike'){
+    const p=e.t/e.strike;
+    cx.strokeStyle=`rgba(255,200,160,${0.7*(1-p)})`; cx.lineWidth=4;
+    cx.beginPath(); cx.arc(e.x,e.y,e.reach*0.8,e.atkAngle-0.9+p*1.4,e.atkAngle-0.4+p*1.4); cx.stroke();
+  }
+  // hp bar
+  if(e.hp<e.maxhp){
+    const w=big?44:32;
+    cx.fillStyle='rgba(0,0,0,0.5)'; cx.fillRect(e.x-w/2,e.y-e.r*2-16,w,5);
+    cx.fillStyle='#c03838'; cx.fillRect(e.x-w/2,e.y-e.r*2-16,w*clamp(e.hp/e.maxhp,0,1),5);
+  }
+}
+function drawPlayer(time){
+  const p=player;
+  drawShadow(p.x,p.y+8,13);
+  cx.save(); cx.translate(p.x,p.y);
+  if(p.state==='roll'){
+    cx.rotate((p.t/0.38)*TAU*(Math.cos(p.rollDir)>=0?1:-1));
+  }
+  const flash=p.hurtFlash>0&&Math.sin(p.hurtFlash*40)>0;
+  const inv=p.iframes>0&&p.state!=='roll';
+  cx.globalAlpha = inv?0.6+Math.sin(game.time*30)*0.2:1;
+  // cloak
+  cx.fillStyle=flash?'#ff8a7a':'#7a3b2e';
+  cx.beginPath(); cx.moveTo(-9,-16); cx.lineTo(9,-16); cx.lineTo(12,10); cx.lineTo(-12,10); cx.closePath(); cx.fill();
+  // chest
+  cx.fillStyle=flash?'#ffb0a0':'#9a5a42'; cx.fillRect(-8,-16,16,16);
+  // head
+  cx.fillStyle=flash?'#ffe0c8':'#e0b890'; cx.beginPath(); cx.arc(0,-22,7,0,TAU); cx.fill();
+  cx.fillStyle='#3a2c20'; cx.beginPath(); cx.arc(0,-25,6.5,Math.PI,0); cx.fill();
+  cx.globalAlpha=1;
+  // sword
+  if(p.state!=='roll'){
+    cx.save(); cx.rotate(p.face);
+    let ext=14, sw=0;
+    if(p.state==='attack'){ const q=p.t/0.32; sw=lerp(-1.3,1.3,q)*(p.combo===1?-1:1); ext=20; }
+    if(p.state==='heavy'){ const q=p.t/0.74;
+      if(q<0.55) sw=lerp(0,-2.2,q/0.55); else sw=lerp(-2.2,1.6,(q-0.55)/0.45); ext=24; }
+    cx.rotate(sw);
+    cx.fillStyle='#c9834a'; cx.fillRect(ext-6,-2.5,8,5);
+    cx.fillStyle='#d8dde6'; cx.beginPath();
+    cx.moveTo(ext+2,-3); cx.lineTo(ext+30,-1.5); cx.lineTo(ext+34,0); cx.lineTo(ext+30,1.5); cx.lineTo(ext+2,3); cx.closePath(); cx.fill();
+    cx.restore();
+  }
+  // drink pose
+  if(p.state==='drink'){
+    cx.fillStyle='#d09a30'; cx.fillRect(4,-30,7,10);
+    cx.fillStyle='#ffcf70'; cx.fillRect(5,-28,5,6);
+  }
+  cx.restore();
+  // swing arc fx
+  if(p.state==='attack'&&p.t>=0.08&&p.t<=0.24){
+    const q=(p.t-0.08)/0.16, dir=p.combo===1?-1:1;
+    cx.strokeStyle=`rgba(230,240,255,${0.8*(1-q)})`; cx.lineWidth=5; cx.lineCap='round';
+    cx.beginPath(); cx.arc(p.x,p.y,58,p.atkAngle-dir*1.1+dir*q*2.2-0.35,p.atkAngle-dir*1.1+dir*q*2.2+0.35); cx.stroke();
+  }
+  if(p.state==='heavy'&&p.t>=0.42&&p.t<=0.62){
+    const q=(p.t-0.42)/0.2;
+    cx.strokeStyle=`rgba(255,220,170,${0.9*(1-q)})`; cx.lineWidth=8; cx.lineCap='round';
+    cx.beginPath(); cx.arc(p.x,p.y,76,p.atkAngle-1.35+q*2.7-0.4,p.atkAngle-1.35+q*2.7+0.4); cx.stroke();
+  }
+}
+function drawPickup(p,time){
+  const bo=Math.sin(p.bob)*3;
+  drawShadow(p.x,p.y+6,7);
+  if(p.type==='wood'){ cx.fillStyle='#8a6a3a'; cx.save(); cx.translate(p.x,p.y-6+bo); cx.rotate(0.5);
+    cx.fillRect(-8,-3,16,6); cx.fillStyle='#c0a070'; cx.beginPath(); cx.arc(8,0,3,0,TAU); cx.fill(); cx.restore(); }
+  else { cx.fillStyle='#8ad07a'; cx.beginPath(); cx.arc(p.x,p.y-6+bo,5,0,TAU); cx.fill();
+    cx.fillStyle='#5a8a4a'; cx.fillRect(p.x-1,p.y-14+bo,2,4); }
+}
+
+// ---------- HUD ----------
+function drawHUD(){
+  const pad=18;
+  // HP
+  cx.fillStyle='rgba(0,0,0,0.55)'; cx.fillRect(pad-2,pad-2,224,18);
+  cx.fillStyle='#5a1515'; cx.fillRect(pad,pad,220,14);
+  cx.fillStyle='#c03838'; cx.fillRect(pad,pad,220*clamp(player.hp/player.maxhp,0,1),14);
+  // stamina
+  cx.fillStyle='rgba(0,0,0,0.55)'; cx.fillRect(pad-2,pad+20,204,14);
+  cx.fillStyle='#1a3a1a'; cx.fillRect(pad,pad+22,200,10);
+  cx.fillStyle= player.st<25?'#c0a030':'#5aa04a'; cx.fillRect(pad,pad+22,200*clamp(player.st/player.maxst,0,1),10);
+  // flasks
+  for(let i=0;i<player.maxFlasks;i++){
+    const fx=pad+i*22, fy=pad+44;
+    cx.fillStyle= i<player.flasks?'#e8a030':'rgba(255,255,255,0.15)';
+    cx.beginPath(); cx.moveTo(fx+4,fy); cx.lineTo(fx+12,fy); cx.lineTo(fx+14,fy+14); cx.lineTo(fx+2,fy+14); cx.closePath(); cx.fill();
+    cx.fillStyle= i<player.flasks?'#ffd070':'rgba(255,255,255,0.1)'; cx.fillRect(fx+6,fy-4,4,4);
+  }
+  cx.font='12px Georgia'; cx.fillStyle='#c8b890'; cx.textAlign='left';
+  cx.fillText('F to drink',pad+player.maxFlasks*22+8,pad+56);
+  // right: zone + resources
+  cx.textAlign='right'; cx.font='16px Georgia'; cx.fillStyle='#e8d8b0';
+  cx.fillText(game.zone==='town'?'DUSKHOLD':'THE DUSK WILDS',VW-pad,pad+12);
+  cx.font='13px Georgia'; cx.fillStyle='#c8b890';
+  cx.fillText(`Stores — wood ${game.banked.wood} · food ${game.banked.food}`,VW-pad,pad+32);
+  if(game.zone==='wilds')
+    cx.fillText(`Carried — wood ${player.carried.wood} · food ${player.carried.food}`,VW-pad,pad+50);
+  cx.fillText(`Villagers: ${town.villagers.length}`,VW-pad,pad+(game.zone==='wilds'?68:50));
+  // lock-on reticle
+  if(player.lock&&!player.lock.dead){
+    const e=player.lock, sx=e.x-cam.x+VW/2, sy=e.y-cam.y+VH/2-e.r-24;
+    cx.strokeStyle='#ffd070'; cx.lineWidth=2;
+    cx.save(); cx.translate(sx,sy); cx.rotate(game.time*2);
+    cx.beginPath(); for(let i=0;i<4;i++){ const a=i*Math.PI/2;
+      cx.moveTo(Math.cos(a)*9,Math.sin(a)*9); cx.lineTo(Math.cos(a)*14,Math.sin(a)*14); }
+    cx.stroke(); cx.restore();
+  }
+  // interact prompt
+  let prompt=null;
+  if(game.state==='play'){
+    if(game.zone==='town'){
+      if(dist(player,town.gate)<80) prompt='[E] Leave for the Dusk Wilds';
+      else if(dist(player,town.hearth)<70) prompt='[E] Rest at the hearth (heal, refill flasks — enemies return)';
+      else for(const v of town.villagers){ if(dist(player,v)<50){ prompt=v.job?`[E] Let ${v.name} rest`:`[E] Assign ${v.name} to woodcutting`; break; } }
+    } else if(dist(player,wilds.gate)<80) prompt='[E] Return to Duskhold (banks what you carry)';
+  }
+  if(prompt){ cx.textAlign='center'; cx.font='16px Georgia';
+    cx.fillStyle='rgba(0,0,0,0.6)'; const w=cx.measureText(prompt).width+24;
+    cx.fillRect(VW/2-w/2,VH-124,w,28);
+    cx.fillStyle='#ffe9b0'; cx.fillText(prompt,VW/2,VH-105); }
+  // messages
+  cx.textAlign='center';
+  game.msgs.forEach((m,i)=>{
+    const a=clamp(Math.min(m.t*3,(m.life-m.t)*2),0,1);
+    cx.font='15px Georgia'; cx.fillStyle=`rgba(232,216,176,${a})`;
+    cx.fillText(m.text,VW/2,VH-70+i*20-((game.msgs.length-1)*20));
+  });
+  // controls hint
+  cx.textAlign='left'; cx.font='12px Georgia'; cx.fillStyle='rgba(200,184,144,0.55)';
+  cx.fillText('WASD move · LMB light · RMB heavy · SPACE roll · TAB lock-on · F flask · E interact',pad,VH-16);
+}
+
+// ---------- scenes ----------
+function drawWorld(){
+  cx.save();
+  let ox=VW/2-cam.x, oy=VH/2-cam.y;
+  if(shakeT>0){ ox+=(Math.random()*2-1)*shakeMag; oy+=(Math.random()*2-1)*shakeMag; }
+  cx.translate(ox,oy);
+  const ground = game.zone==='town'?groundTown:groundWilds;
+  cx.drawImage(ground,0,0);
+  const ws=worldSize();
+  cx.strokeStyle='rgba(0,0,0,0.4)'; cx.lineWidth=8; cx.strokeRect(4,4,ws.w-8,ws.h-8);
+
+  // collect y-sorted drawables
+  const draws=[];
+  if(game.zone==='town'){
+    draws.push({y:town.hearth.y,f:()=>drawHearth(town.hearth,game.time)});
+    draws.push({y:town.gate.y,f:()=>drawGate(town.gate,'EAST GATE — the wilds')});
+    draws.push({y:town.woodpile.y,f:()=>drawWoodpile(town.woodpile)});
+    town.huts.forEach(h=>draws.push({y:h.y+20,f:()=>drawHut(h)}));
+    town.trees.forEach(t=>draws.push({y:t.y,f:()=>drawTree(t)}));
+    town.villagers.forEach(v=>draws.push({y:v.y,f:()=>drawVillager(v,game.time)}));
+  } else {
+    draws.push({y:wilds.gate.y,f:()=>drawGate(wilds.gate,'WEST GATE — Duskhold')});
+    wilds.trees.forEach(t=>{ if(t.hp>0) draws.push({y:t.y,f:()=>drawTree(t)}); });
+    wilds.rocks.forEach(r=>draws.push({y:r.y,f:()=>drawRock(r)}));
+    wilds.camps.forEach(c=>draws.push({y:c.y,f:()=>drawCampfire(c,game.time)}));
+    wilds.cages.forEach(c=>draws.push({y:c.y,f:()=>drawCage(c)}));
+    wilds.enemies.forEach(e=>{ if(!e.dead) draws.push({y:e.y,f:()=>drawEnemy(e,game.time)}); });
+    wilds.pickups.forEach(p=>draws.push({y:p.y,f:()=>drawPickup(p,game.time)}));
+  }
+  draws.push({y:player.y,f:()=>drawPlayer(game.time)});
+  draws.sort((a,b)=>a.y-b.y);
+  draws.forEach(d=>d.f());
+
+  // particles & dmg numbers (above)
+  for(const p of parts){ cx.globalAlpha=clamp(1-p.t/p.life,0,1); cx.fillStyle=p.col;
+    cx.beginPath(); cx.arc(p.x,p.y,p.r,0,TAU); cx.fill(); }
+  cx.globalAlpha=1;
+  for(const d of dmgNums){ cx.globalAlpha=clamp(1.4-d.t*1.4,0,1);
+    cx.font='bold 16px Georgia'; cx.textAlign='center';
+    cx.fillStyle='rgba(0,0,0,0.7)'; cx.fillText(d.txt,d.x+1,d.y+1);
+    cx.fillStyle=d.col; cx.fillText(d.txt,d.x,d.y); }
+  cx.globalAlpha=1;
+  cx.restore();
+
+  // ambient tint + vignette
+  cx.fillStyle= game.zone==='town'?'rgba(60,40,80,0.10)':'rgba(20,25,60,0.18)';
+  cx.fillRect(0,0,VW,VH);
+  const vg=cx.createRadialGradient(VW/2,VH/2,VH*0.35,VW/2,VH/2,VH*0.85);
+  vg.addColorStop(0,'rgba(0,0,0,0)'); vg.addColorStop(1,'rgba(0,0,0,0.5)');
+  cx.fillStyle=vg; cx.fillRect(0,0,VW,VH);
+}
+
+function drawTitle(){
+  cx.fillStyle='#0c0c16'; cx.fillRect(0,0,VW,VH);
+  const g=cx.createRadialGradient(VW/2,VH*0.42,10,VW/2,VH*0.42,VH*0.6);
+  g.addColorStop(0,'rgba(120,60,160,0.25)'); g.addColorStop(1,'rgba(0,0,0,0)');
+  cx.fillStyle=g; cx.fillRect(0,0,VW,VH);
+  cx.textAlign='center';
+  cx.font='bold 84px Georgia'; cx.fillStyle='#e8d8b0';
+  cx.fillText('DUSKHOLD',VW/2,VH*0.38);
+  cx.font='20px Georgia'; cx.fillStyle='#a898c0';
+  cx.fillText('a refuge against the dark',VW/2,VH*0.38+42);
+  cx.font='15px Georgia'; cx.fillStyle='#c8b890';
+  cx.fillText('Rebuild the town. Rescue the taken. Fight like your stamina matters.',VW/2,VH*0.38+90);
+  cx.font='13px Georgia'; cx.fillStyle='rgba(200,184,144,0.7)';
+  cx.fillText('WASD move · LMB light attack · RMB heavy · SPACE dodge roll (i-frames) · TAB lock-on · F flask · E interact',VW/2,VH*0.38+126);
+  const pulse=0.5+Math.sin(game.time*3)*0.4;
+  cx.font='18px Georgia'; cx.fillStyle=`rgba(255,233,176,${pulse})`;
+  cx.fillText('— click to begin —',VW/2,VH*0.62);
+}
+function drawDeath(){
+  const t=game.deadT;
+  cx.fillStyle=`rgba(0,0,0,${clamp(t*0.9,0,0.75)})`; cx.fillRect(0,0,VW,VH);
+  cx.textAlign='center'; cx.font='bold 72px Georgia';
+  cx.fillStyle=`rgba(160,20,20,${clamp(t*0.8,0,1)})`;
+  cx.fillText('YOU DIED',VW/2,VH/2);
+  if(t>1.6){ cx.font='15px Georgia'; cx.fillStyle=`rgba(200,184,144,${clamp((t-1.6),0,0.8)})`;
+    cx.fillText('The hearth calls you back…',VW/2,VH/2+44); }
+}
+
+// ---------- main loop ----------
+let last=performance.now();
+function frame(now){
+  requestAnimationFrame(frame);
+  if(cv.width!==innerWidth||cv.height!==innerHeight) resize();
+  let dt=Math.min((now-last)/1000,0.05); last=now;
+  game.time+=dt;
+  if(freezeT>0){ freezeT-=dt; dt*=0.05; }
+  shakeT=Math.max(0,shakeT-dt); if(shakeT<=0)shakeMag=0;
+
+  if(game.state==='title'){ drawTitle(); return; }
+  if(game.state==='dead'){
+    game.deadT+=dt;
+    updateFX(dt);
+    updateCam(dt);
+    drawWorld(); drawDeath();
+    if(game.deadT>3) respawn();
+    return;
+  }
+  updatePlayer(dt);
+  if(game.zone==='wilds') updateEnemies(dt);
+  updateTown(dt);
+  updateFX(dt);
+  updateCam(dt);
+  drawWorld();
+  drawHUD();
+}
+cam.x=TOWN.w/2; cam.y=TOWN.h/2;
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
