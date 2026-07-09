@@ -3,10 +3,13 @@
 <head>
 <meta charset="UTF-8">
 <title>DUSKHOLD</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Cinzel+Decorative:wght@700&family=Crimson+Pro:ital,wght@0,400;0,600;1,400&display=swap" rel="stylesheet">
 <style>
   html,body{margin:0;padding:0;overflow:hidden;background:#0a0a12;height:100%;}
   canvas{display:block;cursor:crosshair;}
-  #ui{position:fixed;inset:0;pointer-events:none;font-family:Georgia,'Times New Roman',serif;}
+  #ui{position:fixed;inset:0;pointer-events:none;font-family:'Crimson Pro',Georgia,serif;}
 </style>
 </head>
 <body>
@@ -15,7 +18,7 @@
 <script>
 'use strict';
 // ============================================================
-// DUSKHOLD v0 — a refuge against the dark
+// DUSKHOLD v0.7 — directional sprites, object sprites, death anims, atlas
 // Town + expedition loop, Souls-style combat core.
 // ============================================================
 const cv = document.getElementById('cv');
@@ -33,15 +36,99 @@ const angTo = (a,b)=>Math.atan2(b.y-a.y,b.x-a.x);
 function angDiff(a,b){ let d=(b-a)%TAU; if(d>Math.PI)d-=TAU; if(d<-Math.PI)d+=TAU; return d; }
 function mulberry32(s){ return function(){ s|=0; s=s+0x6D2B79F5|0; let t=Math.imul(s^s>>>15,1|s); t=t+Math.imul(t^t>>>7,61|t)^t; return ((t^t>>>14)>>>0)/4294967296; }; }
 
+const FONT_TITLE='"Cinzel Decorative",Georgia,serif';
+const FONT_BODY='"Crimson Pro",Georgia,serif';
+function fontTitle(sz){ return `bold ${sz}px ${FONT_TITLE}`; }
+function fontBody(sz,italic=false){ return `${italic?'italic ':''}${sz}px ${FONT_BODY}`; }
+
+// ---------- ambient atmosphere ----------
+const ambParts=[];
+function spawnAmb(kind,x,y,vx,vy,life,r,col){
+  ambParts.push({kind,x,y,vx,vy,life,t:0,r,col});
+}
+function updateAmbParts(dt){
+  if(game.state!=='play') return;
+  if(game.zone==='town'){
+    if(Math.random()<0.45){
+      const h=town.hearth, a=Math.random()*TAU, d=Math.random()*28;
+      spawnAmb('ember',h.x+Math.cos(a)*d,h.y-8+Math.sin(a)*d*0.3,
+        (Math.random()-0.5)*18,-28-Math.random()*40,0.8+Math.random()*1.2,1.5+Math.random()*2.5,
+        Math.random()<0.7?'#ffb060':'#ff8040');
+    }
+    if(Math.random()<0.12){
+      const g=town.gate;
+      spawnAmb('portal',g.x+(Math.random()-0.5)*36,g.y-10+Math.random()*50,
+        (Math.random()-0.5)*12,-8-Math.random()*20,0.6+Math.random()*0.8,2+Math.random()*3,'#a070ff');
+    }
+  } else {
+    const pal=ROOM_PAL[currentRoom().theme]||ROOM_PAL.crypt;
+    if(Math.random()<0.08) spawnAmb('dust',player.x+(Math.random()-0.5)*VW*0.5,player.y+(Math.random()-0.5)*VH*0.5,
+      (Math.random()-0.5)*8,Math.random()*6-3,2+Math.random()*2,1+Math.random(),pal.accent+'88');
+    if(currentRoom().campfire&&Math.random()<0.2){
+      const cf=currentRoom().campfire, c=tileCenter(cf.tx,cf.ty);
+      spawnAmb('ember',c.x+(Math.random()-0.5)*16,c.y-6,
+        (Math.random()-0.5)*14,-20-Math.random()*25,0.5+Math.random()*0.7,1.2+Math.random()*1.5,'#c090ff');
+    }
+  }
+  for(let i=ambParts.length-1;i>=0;i--){
+    const p=ambParts[i]; p.t+=dt;
+    p.x+=p.vx*dt; p.y+=p.vy*dt;
+    if(p.kind==='ember') p.vy-=12*dt;
+    if(p.t>=p.life) ambParts.splice(i,1);
+  }
+}
+function drawAmbParts(ox,oy){
+  for(const p of ambParts){
+    const a=clamp(1-p.t/p.life,0,1), sx=p.x+ox, sy=p.y+oy;
+    if(p.kind==='portal'){
+      cx.globalAlpha=a*0.7;
+      const g=cx.createRadialGradient(sx,sy,0,sx,sy,p.r*3);
+      g.addColorStop(0,p.col+'cc'); g.addColorStop(1,p.col+'00');
+      cx.fillStyle=g; cx.beginPath(); cx.arc(sx,sy,p.r*3,0,TAU); cx.fill();
+    }
+    cx.globalAlpha=a;
+    cx.fillStyle=p.col;
+    cx.beginPath(); cx.arc(sx,sy,p.r*(1-p.t/p.life*0.3),0,TAU); cx.fill();
+  }
+  cx.globalAlpha=1;
+}
+
+function makeNoise(w,h,seed){
+  const c=document.createElement('canvas'); c.width=w; c.height=h;
+  const g=c.getContext('2d'); const rng=mulberry32(seed);
+  const img=g.createImageData(w,h);
+  for(let i=0;i<img.data.length;i+=4){
+    const v=rng()*255|0;
+    img.data[i]=img.data[i+1]=img.data[i+2]=v; img.data[i+3]=28;
+  }
+  g.putImageData(img,0,0); return c;
+}
+const noiseTex=makeNoise(128,128,991);
+
+function drawFilmGrain(){
+  cx.save(); cx.globalAlpha=0.045;
+  for(let x=0;x<VW;x+=128) for(let y=0;y<VH;y+=128)
+    cx.drawImage(noiseTex,x,y);
+  cx.restore();
+}
+
+function drawBarFrame(x,y,w,h,accent='#c8a060'){
+  cx.fillStyle='rgba(12,8,18,0.72)'; cx.fillRect(x,y,w,h);
+  cx.strokeStyle=accent; cx.lineWidth=1.5; cx.strokeRect(x+0.5,y+0.5,w-1,h-1);
+  cx.strokeStyle='rgba(255,220,150,0.15)'; cx.lineWidth=1;
+  cx.strokeRect(x+3,y+3,w-6,h-6);
+}
+
 // ---------- audio ----------
 let AC=null;
 function audioInit(){ if(!AC){ try{ AC=new (window.AudioContext||window.webkitAudioContext)(); }catch(e){} } }
 function noiseBuf(){ const b=AC.createBuffer(1,AC.sampleRate*0.3,AC.sampleRate); const d=b.getChannelData(0); for(let i=0;i<d.length;i++)d[i]=Math.random()*2-1; return b; }
 let _nb=null;
+function sfxVol(){ return settings.sfx?settings.volume:0; }
 function sfx(kind){
-  if(!AC) return;
+  const vol=sfxVol(); if(!vol||!AC) return;
   const t=AC.currentTime;
-  const g=AC.createGain(); g.connect(AC.destination);
+  const g=AC.createGain(); g.gain.value=vol; g.connect(AC.destination);
   if(kind==='swing'||kind==='roll'){
     if(!_nb)_nb=noiseBuf();
     const s=AC.createBufferSource(); s.buffer=_nb;
@@ -85,6 +172,28 @@ function sfx(kind){
     o.connect(f); f.connect(g);
     g.gain.setValueAtTime(0.28,t); g.gain.exponentialRampToValueAtTime(0.001,t+1.5);
     o.start(t); o.stop(t+1.55);
+  } else if(kind==='mine'){
+    const o=AC.createOscillator(); o.type='triangle';
+    o.frequency.setValueAtTime(180,t); o.frequency.exponentialRampToValueAtTime(90,t+0.08);
+    o.connect(g); g.gain.setValueAtTime(0.14*vol,t); g.gain.exponentialRampToValueAtTime(0.001,t+0.1);
+    o.start(t); o.stop(t+0.11);
+  } else if(kind==='clear'){
+    [440,554,659].forEach((f,i)=>{ const o=AC.createOscillator(); o.type='sine'; o.frequency.value=f;
+      const gg=AC.createGain(); o.connect(gg); gg.connect(AC.destination);
+      gg.gain.setValueAtTime(0.001,t+i*0.07); gg.gain.linearRampToValueAtTime(0.1*vol,t+i*0.07+0.02);
+      gg.gain.exponentialRampToValueAtTime(0.001,t+i*0.07+0.35); o.start(t+i*0.07); o.stop(t+i*0.07+0.38); });
+  } else if(kind==='parry'){
+    const o=AC.createOscillator(); o.type='square';
+    o.frequency.setValueAtTime(520,t); o.frequency.exponentialRampToValueAtTime(880,t+0.06);
+    o.connect(g); g.gain.setValueAtTime(0.18*vol,t); g.gain.exponentialRampToValueAtTime(0.001,t+0.1);
+    o.start(t); o.stop(t+0.11);
+  } else if(kind==='step'){
+    if(!_nb)_nb=noiseBuf();
+    const s=AC.createBufferSource(); s.buffer=_nb;
+    const f=AC.createBiquadFilter(); f.type='lowpass'; f.frequency.value=300;
+    s.connect(f); f.connect(g);
+    g.gain.setValueAtTime(0.04*vol,t); g.gain.exponentialRampToValueAtTime(0.001,t+0.05);
+    s.start(t); s.stop(t+0.06);
   } else if(kind==='rest'){
     [392,494,587,784].forEach((f,i)=>{ const o=AC.createOscillator(); o.type='sine';
       o.frequency.value=f; const gg=AC.createGain(); o.connect(gg); gg.connect(AC.destination);
@@ -95,38 +204,274 @@ function sfx(kind){
 
 // ---------- input ----------
 const keys={};
-const mouse={x:VW/2,y:VH/2,down:false,rdown:false};
+const mouse={x:VW/2,y:VH/2,down:false,rdown:false,click:null};
+const SAVE_KEY='dh_save_v1';
+const settings={volume:0.75,sfx:true,seenIntro:false,shake:true};
+const story={chapter:0,beats:new Set(),log:[]};
+const INTRO_LINES=[
+  'Before the Dusk came, Duskhold was a market town on the edge of the wilds.',
+  'Then the Halls opened beneath the east gate — rooms that breathe, shift, and hunger.',
+  'The Taken were dragged into the dark. You are what remains of the garrison.',
+  'Rebuild the huts. Feed your people. Break the cages. Face the Warden.',
+  'The hearth still burns. That has to be enough.',
+];
+let introIdx=0, introChar=0, introDone=false;
+
+// ---------- opening prologue (Cult of the Lamb feel) ----------
+const OPENING_CINEMA=[
+  {lines:['They marched the last garrison to the east gate.','Hands bound. Hoods drawn. No witnesses.'],dur:4.5},
+  {lines:['Below, the Taken screamed in iron cages.','The Halls had opened — and they were still hungry.'],dur:4.5},
+  {lines:['The rope broke.','You alone fell into the mouth of the dark.'],dur:4},
+  {lines:['Cold.','Quiet.','Then — warmth.'],dur:3.5},
+];
+const HEARTH='The Hearth';
+const PROLOGUE_VOICES=[
+  ['Not yet, warden.','The ember still burns.'],
+  ['This is Duskhold.','What remains of it is mine — and yours to keep.'],
+  ['The Halls below owe us wood and blood.','I will warm you between descents.','You cannot die while the fire knows your name.'],
+  ['Go east.','Take from the rooms what they stole from us.'],
+  ['Mine the timber with [G].','Cut down the shade that watches.','When the room is clear, the archway opens.'],
+  ['Return to me.','Bank what you carry at the gate.'],
+  ['Good.','Rebuild the huts. Rescue the Taken.','Each rest reshapes the Halls — the Warden waits deepest.'],
+];
+let cinema={idx:0,line:0,t:0,wait:0};
+let prologue=null; // {step,sub,waitReturn}
+
+function startCinema(){
+  game.state='cinema';
+  cinema={idx:0,line:0,t:0,wait:0.8};
+}
+function advanceCinema(){
+  const sc=OPENING_CINEMA[cinema.idx];
+  if(cinema.line<sc.lines.length-1){ cinema.line++; cinema.t=0; cinema.wait=0.4; }
+  else if(cinema.idx<OPENING_CINEMA.length-1){ cinema.idx++; cinema.line=0; cinema.t=0; cinema.wait=0.6; }
+  else beginPrologue();
+}
+function setupPrologueDungeon(){
+  buildDungeon();
+  const id=entryRoomId()||'r0';
+  const r=dungeon.rooms[id];
+  if(!r) return;
+  dungeon.current=id;
+  const rng=mulberry32(4242);
+  scatterTiles(r.tiles,r.tw,r.th,rng,[TT.TIMBER,TT.TIMBER,TT.CRATE],5);
+  const c=tileCenter(Math.floor(r.tw/2)+3,Math.floor(r.th/2));
+  const shade=makeEnemy('shade',c.x,c.y,r);
+  shade.hp=28; shade.maxhp=28; shade.aggroR=200;
+  r.enemies=[shade];
+  r.cleared=false;
+  r.roomType='prologue';
+  r.name='The Mouth of the Halls';
+}
+function beginPrologue(){
+  game.state='play'; game.zone='town';
+  setupPrologueDungeon();
+  applyHutPerks(); applyExpeditionBuff();
+  player.x=town.hearth.x; player.y=town.hearth.y+95;
+  player.hp=Math.max(22,player.maxhp*0.35);
+  player.st=player.maxst*0.5;
+  player.carried={wood:0,food:0};
+  game.banked={wood:0,food:0};
+  prologue={step:0,sub:0,waitReturn:false,inHalls:false};
+  cam.x=player.x; cam.y=player.y;
+  sfx('rest');
+}
+function hearthVoice(){
+  if(!prologue) return null;
+  const block=PROLOGUE_VOICES[prologue.step];
+  return block?{speaker:HEARTH,text:block[prologue.sub]}:null;
+}
+function advancePrologueVoice(){
+  if(!prologue) return;
+  const block=PROLOGUE_VOICES[prologue.step];
+  if(prologue.sub<block.length-1){ prologue.sub++; return; }
+  prologue.sub=0;
+  prologue.step++;
+  if(prologue.step>=PROLOGUE_VOICES.length) endPrologue();
+}
+function endPrologue(){
+  prologue=null;
+  player.hp=player.maxhp; player.st=player.maxst;
+  game.banked.wood=5; game.banked.food=3;
+  triggerBeat('prologue_done','The covenant is struck. The Hearth will call you back from death.');
+  triggerBeat('awakening','You are the last warden of Duskhold.');
+  triggerBeat('first_descent','The Halls breathe around you. Somewhere deep, the Warden waits.');
+  msg('The Hearth grants starter stores — wood 5, food 3.',4.5);
+  saveGame();
+}
+function updatePrologue(dt){
+  if(!prologue) return;
+  if(prologue.step===4&&game.zone==='wilds'){
+    const r=currentRoom();
+    if(r&&isRoomCleared(r)&&!prologue.waitReturn){
+      prologue.waitReturn=true;
+      prologue.step=5; prologue.sub=0;
+    }
+  }
+}
+function prologueBlocksInput(){
+  if(!prologue) return false;
+  const v=hearthVoice();
+  if(v) return true;
+  return prologue.step<2;
+}
+function prologueGateOnly(){
+  return prologue&&game.zone==='town'&&prologue.step===3;
+}
+function constrainPrologueMove(){
+  if(!prologue||game.zone!=='town'||prologue.step>=3) return;
+  const hx=town.hearth.x, hy=town.hearth.y+20;
+  const d=dist(player,{x:hx,y:hy});
+  const maxR=prologue.step<2?55:280;
+  if(d>maxR){
+    const a=angTo({x:hx,y:hy},player);
+    player.x=hx+Math.cos(a)*maxR; player.y=hy+Math.sin(a)*maxR;
+  }
+}
+function updateCinema(dt){
+  cinema.wait=Math.max(0,cinema.wait-dt);
+  const sc=OPENING_CINEMA[cinema.idx];
+  cinema.t+=dt;
+  if(cinema.wait<=0&&cinema.t>=sc.dur) advanceCinema();
+}
+
+function loadSettings(){
+  try{ const s=JSON.parse(localStorage.getItem('dh_settings')||'{}');
+    Object.assign(settings,s); }catch(e){}
+}
+function saveSettings(){ localStorage.setItem('dh_settings',JSON.stringify(settings)); }
+loadSettings();
+
+function hasSave(){ return !!localStorage.getItem(SAVE_KEY); }
+function saveGame(){
+  const data={
+    banked:game.banked, cagesBroken, dungeonRun,
+    huts:town.huts.map(h=>({repaired:h.repaired})),
+    villagers:town.villagers.map(v=>({name:v.name,job:v.job})),
+    story:{chapter:story.chapter,beats:[...story.beats],log:story.log.slice(-12)},
+    playerBuff:player.expeditionBuff||null,
+  };
+  localStorage.setItem(SAVE_KEY,JSON.stringify(data));
+}
+function loadGame(){
+  try{
+    const d=JSON.parse(localStorage.getItem(SAVE_KEY)); if(!d) return false;
+    game.banked=d.banked||{wood:0,food:0};
+    cagesBroken=d.cagesBroken||0;
+    dungeonRun=d.dungeonRun||0;
+    d.huts?.forEach((h,i)=>{ if(town.huts[i]) town.huts[i].repaired=!!h.repaired; });
+    town.villagers=(d.villagers||[]).map(v=>({...v,x:town.hearth.x,y:town.hearth.y+90,tx:0,ty:0,wt:0}));
+    if(d.story){ story.chapter=d.story.chapter||0; story.beats=new Set(d.story.beats||[]); story.log=d.story.log||[]; }
+    player.expeditionBuff=d.playerBuff||null;
+    applyHutPerks(); applyExpeditionBuff();
+    buildDungeon(); return true;
+  }catch(e){ return false; }
+}
+function triggerBeat(id,text){
+  if(story.beats.has(id)) return;
+  story.beats.add(id); story.log.push(text);
+  if(story.log.length>12) story.log.shift();
+  msg(text,4.5); saveGame();
+}
+
 addEventListener('keydown',e=>{
-  if(e.code==='Tab'||e.code==='Space') e.preventDefault();
+  if(['Tab','Space'].includes(e.code)&&game.state==='play') e.preventDefault();
   keys[e.code]=true;
-  if(game.state==='title'&&(e.code==='Space'||e.code==='Enter')) startGame();
+  if(e.code==='Escape'){
+    if(game.state==='settings'){ game.state=settings._return||'title'; return; }
+    if(game.state==='journal'){ game.state='play'; return; }
+    if(game.state==='play'||game.state==='title'){ settings._return=game.state; game.state='settings'; return; }
+  }
+  if(game.state==='cinema'&&(e.code==='Space'||e.code==='Enter')) advanceCinema();
+  if(game.state==='intro'&&(e.code==='Space'||e.code==='Enter')) advanceIntro();
+  if(game.state==='play'&&prologue&&hearthVoice()&&(e.code==='Space'||e.code==='Enter'||e.code==='KeyE')){
+    e.preventDefault(); advancePrologueVoice(); return;
+  }
+  if(game.state==='title'){
+    if(e.code==='KeyS') game.state='settings';
+    if(e.code==='Enter'||e.code==='Space'){ if(hasSave()&&!keys._continued){ keys._continued=true; continueGame(); } else startGame(); }
+    if(e.code==='KeyN') startGame();
+  }
+  if(game.state==='settings'&&(e.code==='ArrowLeft'||e.code==='ArrowRight')){
+    if(e.code==='ArrowLeft') settings.volume=clamp(settings.volume-0.1,0,1);
+    else settings.volume=clamp(settings.volume+0.1,0,1);
+    saveSettings(); sfx('pickup');
+  }
+  if(game.state==='play'&&e.code==='KeyH'){ game.state='journal'; }
 });
-addEventListener('keyup',e=>{ keys[e.code]=false; });
+addEventListener('keyup',e=>{ keys[e.code]=false; if(e.code==='Enter') keys._continued=false; });
 cv.addEventListener('mousemove',e=>{ mouse.x=e.clientX; mouse.y=e.clientY; });
 cv.addEventListener('mousedown',e=>{
-  audioInit();
-  if(game.state==='title'){ startGame(); return; }
+  audioInit(); mouse.click={x:e.clientX,y:e.clientY};
+  if(game.state==='cinema'){ advanceCinema(); return; }
+  if(game.state==='intro'){ advanceIntro(); return; }
+  if(game.state==='play'&&prologue&&hearthVoice()){ advancePrologueVoice(); return; }
+  if(game.state==='title'){ handleTitleClick(e.clientX,e.clientY); return; }
+  if(game.state==='settings'){ handleSettingsClick(e.clientX,e.clientY); return; }
   if(e.button===0) mouse.down=true;
   if(e.button===2) mouse.rdown=true;
 });
-cv.addEventListener('mouseup',e=>{ if(e.button===0)mouse.down=false; if(e.button===2)mouse.rdown=false; });
+cv.addEventListener('mouseup',e=>{ if(e.button===0)mouse.down=false; if(e.button===2)mouse.rdown=false; mouse.click=null; });
 cv.addEventListener('contextmenu',e=>e.preventDefault());
+
+function advanceIntro(){
+  if(introChar<INTRO_LINES[introIdx].length) introChar=INTRO_LINES[introIdx].length;
+  else if(introIdx<INTRO_LINES.length-1){ introIdx++; introChar=0; }
+  else { settings.seenIntro=true; saveSettings(); game.state='title'; introDone=true; }
+}
+function handleTitleClick(x,y){
+  const cy=VH*0.62;
+  if(y>cy-20&&y<cy+40){ hasSave()?continueGame():startGame(); return; }
+  if(y>cy+50&&y<cy+90){ startGame(); return; }
+  if(y>cy+100&&y<cy+140){ game.state='settings'; return; }
+}
+function handleSettingsClick(x,y){
+  const cy=VH*0.5;
+  if(y>cy+40&&y<cy+80){ settings.sfx=!settings.sfx; saveSettings(); }
+  if(y>cy+80&&y<cy+120){ settings.shake=!settings.shake; saveSettings(); }
+  if(y>cy+140&&y<cy+180){ settings.seenIntro=false; introIdx=0; introChar=0; game.state='intro'; saveSettings(); }
+  if(y>cy+180&&y<cy+220){ exportSpriteAtlas(); }
+  if(y>cy+220&&y<cy+260){ game.state=settings._return||'title'; }
+}
+function continueGame(){ loadGame(); startGame(true); }
 
 // ---------- game state ----------
 const game = {
-  state:'title',       // title | play | dead
-  zone:'town',         // town | wilds
+  state: settings.seenIntro?'title':'intro',
+  zone:'town',
   banked:{wood:0,food:0},
   deadT:0,
-  msgs:[],             // {text,t,life}
+  msgs:[],
   jobTimer:0,
+  foodTimer:0,
+  cookTimer:0,
+  hallWoodTimer:0,
   time:0,
+  maxWorkers:2,
+  hallPassiveWood:false,
 };
 function msg(text,life=3){ game.msgs.push({text,t:0,life}); if(game.msgs.length>4)game.msgs.shift(); }
 
 // worlds
-const TOWN={w:1500,h:1100}, WILDS={w:2600,h:1900};
-function worldSize(){ return game.zone==='town'?TOWN:WILDS; }
+const TOWN={w:1500,h:1100};
+const TILE_SZ=32;
+const TT={FLOOR:0,WALL:1,TIMBER:2,BOULDER:3,BUSH:4,CRATE:5,SHROOM:6};
+const TILE_DEF={
+  [TT.FLOOR]:{solid:0},
+  [TT.WALL]:{solid:1,hp:0},
+  [TT.TIMBER]:{solid:1,hp:3,drop:'wood',amt:2,col:'#5a4030'},
+  [TT.BOULDER]:{solid:1,hp:4,drop:'wood',amt:1,col:'#4a4e5a'},
+  [TT.BUSH]:{solid:0,hp:2,drop:'food',amt:1,col:'#3a6a3a'},
+  [TT.CRATE]:{solid:1,hp:2,drop:'wood',amt:2,col:'#6a5038'},
+  [TT.SHROOM]:{solid:0,hp:2,drop:'food',amt:1,col:'#8a50c0'},
+};
+function worldSize(){
+  if(game.zone==='town') return TOWN;
+  const r=currentRoom();
+  return {w:r.tw*TILE_SZ,h:r.th*TILE_SZ};
+}
+function currentRoom(){ return dungeon.rooms[dungeon.current]; }
+function roomPx(r){ return {w:r.tw*TILE_SZ,h:r.th*TILE_SZ}; }
 
 // ---------- player ----------
 const player={
@@ -137,15 +482,20 @@ const player={
   atkAngle:0,atkHits:null,
   flasks:3,maxFlasks:3,
   carried:{wood:0,food:0},
+  expeditionBuff:null,
+  parryBonus:0,
   lock:null,
   hurtFlash:0,
   stepT:0,
+  walkCycle:0,
+  moving:false,
+  ghosts:[],
 };
 
 // ---------- feel ----------
 let freezeT=0, shakeT=0, shakeMag=0;
-function hitstop(s){ freezeT=Math.max(freezeT,s); }
-function shake(mag,t){ shakeMag=Math.max(shakeMag,mag); shakeT=Math.max(shakeT,t); }
+function hitstop(s){ if(settings.shake) freezeT=Math.max(freezeT,s); }
+function shake(mag,t){ if(!settings.shake) return; shakeMag=Math.max(shakeMag,mag); shakeT=Math.max(shakeT,t); }
 const parts=[];   // particles {x,y,vx,vy,t,life,col,r}
 const dmgNums=[]; // {x,y,v,t,txt,col}
 function spawnParts(x,y,n,col,spd=120,life=0.5){
@@ -154,12 +504,325 @@ function spawnParts(x,y,n,col,spd=120,life=0.5){
 }
 function dmgNum(x,y,txt,col='#ffd7a0'){ dmgNums.push({x,y:y-24,v:-55,t:0,txt,col}); }
 
+// ---------- pixel sprite system ----------
+const PX=3, SW=18, SH=22, SPR_SCALE=2.35;
+const OPX=2, OSW=16, OSH=14;
+function pxl(g,col,x,y,w=1,h=1){ g.fillStyle=col; g.fillRect(Math.floor(x*PX),Math.floor(y*PX),w*PX,h*PX); }
+function opx(g,col,x,y,w=1,h=1){ g.fillStyle=col; g.fillRect(Math.floor(x*OPX),Math.floor(y*OPX),w*OPX,h*OPX); }
+function mkFrames(drawFn,n){ const f=[]; for(let i=0;i<n;i++){ const c=document.createElement('canvas'); c.width=SW*PX; c.height=SH*PX; drawFn(c.getContext('2d'),i,n); f.push(c); } return f; }
+function mkObj(name,drawFn){ const c=document.createElement('canvas'); c.width=OSW*OPX; c.height=OSH*OPX; drawFn(c.getContext('2d')); return c; }
+function mkDirFrames(drawFn,n){ return { e:mkFrames((g,f,nn)=>drawFn(g,f,nn,{dir:'e'}),n), s:mkFrames((g,f,nn)=>drawFn(g,f,nn,{dir:'s'}),n), n:mkFrames((g,f,nn)=>drawFn(g,f,nn,{dir:'n'}),n) }; }
+function faceToDir(face){
+  const a=((face%TAU)+TAU)%TAU;
+  if(a>TAU*0.625||a<=TAU*0.125) return 'n';
+  if(a>TAU*0.125&&a<=TAU*0.375) return 'e';
+  if(a>TAU*0.375&&a<=TAU*0.625) return 's';
+  return 'w';
+}
+function resolveDirFrames(anim,dir){ return anim[dir==='w'?'e':dir]||anim.e||anim.s; }
+
+function drawCultistPx(g,f,n,opts={}){
+  const dir=opts.dir||'e';
+  const {cloak='#7a3040',trim='#9a5048',skin='#c8a080',hood='#2a1820',legs='#4a2830',phase=0,arm=0,lean=0,lunge=0,guard=false,mine=false,drink=false,alpha=1}=opts;
+  const bob=opts.idleBob?Math.sin(f/n*TAU)*0.4:Math.abs(Math.sin(phase*TAU))*0.8;
+  const legA=Math.sin(phase*TAU)*2.2, legB=Math.sin(phase*TAU+Math.PI)*2.2;
+  const ly=14+bob|0;
+  if(dir==='n'){
+    pxl(g,cloak,5,8+bob|0,9,7+lean|0); pxl(g,trim,6,9+bob|0,7,5);
+    pxl(g,hood,6,2+bob|0,7,6); pxl(g,hood,5,0+bob|0,3,2); pxl(g,hood,12,0+bob|0,3,2);
+    pxl(g,legs,7+legA|0,ly,2,3); pxl(g,legs,10+legB|0,ly,2,3);
+    return;
+  }
+  if(dir==='s'){
+    pxl(g,legs,7+legB|0,ly,2,3); pxl(g,legs,10+legA|0,ly,2,3);
+    pxl(g,cloak,5,8+bob|0,9,7+lean|0); pxl(g,trim,6,9+bob|0,7,4);
+    pxl(g,hood,6,2+bob|0,7,5); pxl(g,skin,8,5+bob|0,3,2);
+    pxl(g,hood,5,0+bob|0,2,2); pxl(g,hood,12,0+bob|0,2,2);
+    if(guard){ pxl(g,'#aab2be',4,10+bob|0,10,2); }
+    else if(mine){ pxl(g,'#8a6a42',11,8+bob|0,2,5); pxl(g,'#aab2be',12,6+bob|0,2,3); }
+    else if(drink){ pxl(g,'#c87820',9,3+bob|0,2,4); pxl(g,'#ffd070',9,2+bob|0,2,2); }
+    else { pxl(g,'#c9834a',5,9+bob|0,2,2); pxl(g,'#d8dde6',3,8+bob|0,6,2); }
+    return;
+  }
+  pxl(g,legs,7+legA|0,ly,2,3); pxl(g,legs,10+legB|0,ly,2,3);
+  pxl(g,cloak,6,8+bob|0,7,6+lean|0); pxl(g,trim,7,9+bob|0,5,4);
+  pxl(g,hood,7,3+bob|0,5,5); pxl(g,skin,8,5+bob|0,3,2);
+  pxl(g,hood,6,1+bob|0,2,2); pxl(g,hood,11,1+bob|0,2,2);
+  if(guard){ pxl(g,'#aab2be',4,10+bob|0,2,7); pxl(g,'#d8dde6',3,9+bob|0,1,8); }
+  else if(mine){ const a=arm; pxl(g,'#8a6a42',11+a|0,8+bob|0,5,2); pxl(g,'#aab2be',15+a|0,7+bob|0,2,3); }
+  else if(drink){ pxl(g,'#c87820',11,4+bob|0,2,4); pxl(g,'#ffd070',11,3+bob|0,2,2); }
+  else { const ax=11+lunge|0, ay=9+bob+arm|0; pxl(g,'#c9834a',ax,ay,2,2); pxl(g,'#d8dde6',ax+2,ay-1,6,2); }
+}
+
+function drawMarauderPx(g,f,n,opts={}){
+  const dir=opts.dir||'e', {phase=0,windup=0,strike=0}=opts;
+  const bob=Math.abs(Math.sin(phase*TAU))*0.5, ly=14+bob|0;
+  const legA=Math.sin(phase*TAU)*2, legB=Math.sin(phase*TAU+Math.PI)*2;
+  const col=windup>0.5?'#a05040':'#5a5a68', lean=windup*2-strike*3|0;
+  if(dir==='n'){ pxl(g,col,5,8+bob|0,9,7+lean); pxl(g,'#2a2830',6,2+bob|0,7,5); pxl(g,'#3a3848',7+legA|0,ly,2,3); pxl(g,'#3a3848',10+legB|0,ly,2,3); return; }
+  if(dir==='s'){ pxl(g,'#3a3848',7+legB|0,ly,2,3); pxl(g,'#3a3848',10+legA|0,ly,2,3); pxl(g,col,5,8+bob|0,9,7+lean); pxl(g,'#c9a878',8,5+bob|0,3,2); pxl(g,'#aab2be',3,9+bob|0,6,2); return; }
+  pxl(g,'#3a3848',7+legA|0,ly,2,3); pxl(g,'#3a3848',10+legB|0,ly,2,3);
+  pxl(g,col,6,8+bob|0,7,6+lean); pxl(g,'#c9a878',8,4+bob|0,3,3); pxl(g,'#2a2830',7,2+bob|0,5,2);
+  pxl(g,'#aab2be',11+strike*3|0,9+bob-windup*2|0,7,2);
+}
+
+function drawShadePx(g,f,n,opts={}){
+  const dir=opts.dir||'e', float=Math.sin(f/n*TAU)*1.5, pulse=f%2?0.85:0.65;
+  const col=`rgb(${90*pulse|0},${56*pulse|0},${104*pulse|0})`;
+  if(dir==='n'){ pxl(g,col,5,6+float|0,9,10); pxl(g,'#6a4888',6,1+float|0,7,3); return; }
+  if(dir==='s'){ pxl(g,col,5,6+float|0,9,10); pxl(g,'#9a78b8',8,4+float|0,3,3); pxl(g,'#c048ff',8,5+float|0,1,1); pxl(g,'#c048ff',10,5+float|0,1,1); return; }
+  pxl(g,col,6,6+float|0,7,10); pxl(g,'#9a78b8',8,4+float|0,3,3);
+  pxl(g,'#c048ff',8,5+float|0,1,1); pxl(g,'#c048ff',10,5+float|0,1,1); pxl(g,'#6a4888',7,1+float|0,5,2);
+}
+
+function drawBrutePx(g,f,n,opts={}){
+  const dir=opts.dir||'e', {phase=0,windup=0,strike=0,warden=false}=opts;
+  const bob=Math.abs(Math.sin(phase*TAU))*0.4, col=warden?'#6a3858':(windup>0.5?'#a05040':'#8a5a48'), ly=15+bob|0;
+  if(dir==='n'||dir==='s'){
+    pxl(g,'#3a3028',6,ly,3,3); pxl(g,'#3a3028',10,ly,3,3);
+    pxl(g,col,4,7+bob|0,11,8+windup|0); pxl(g,warden?'#9a5888':'#c9a878',7,3+bob|0,5,4);
+    if(dir==='s'){ pxl(g,'#5a4028',3,9+bob|0,8,3); pxl(g,'#4a3420',1,8+bob|0,3,5); }
+    return;
+  }
+  pxl(g,'#3a3028',6,ly,3,3); pxl(g,'#3a3028',11,ly,3,3);
+  pxl(g,col,4,7+bob|0,11,8+windup|0); pxl(g,warden?'#9a5888':'#c9a878',7,3+bob|0,5,4);
+  pxl(g,'#5a4028',12+strike*4|0,8+bob|0,8,3); pxl(g,'#4a3420',19+strike*4|0,7+bob|0,3,5);
+}
+
+function drawVillagerPx(g,f,n,opts={}){
+  const dir=opts.dir||'e', {phase=0,job=null,work=0}=opts;
+  const bob=Math.sin(f/n*TAU)*0.5, ly=14+bob|0, legA=Math.sin(phase*TAU)*1.5, legB=Math.sin(phase*TAU+Math.PI)*1.5;
+  if(dir==='n'){ pxl(g,'#5a6a7a',5,8+bob|0,9,6); pxl(g,'#4a3a2a',6,2+bob|0,7,3); pxl(g,'#3a4858',7+legA|0,ly,2,3); pxl(g,'#3a4858',10+legB|0,ly,2,3); return; }
+  if(dir==='s'){
+    pxl(g,'#3a4858',7+legB|0,ly,2,3); pxl(g,'#3a4858',10+legA|0,ly,2,3);
+    pxl(g,'#5a6a7a',5,8+bob|0,9,6); pxl(g,'#d8b088',8,5+bob|0,3,2); pxl(g,'#4a3a2a',7,2+bob|0,5,2);
+    if(job==='wood'){ const chop=Math.sin(work*TAU)*2; pxl(g,'#9aa2ae',3,6+bob+chop|0,4,3); }
+    if(job==='cook'){ const stir=Math.sin(work*TAU*2); pxl(g,'#8a5030',9+stir|0,9+bob|0,4,3); }
+    return;
+  }
+  pxl(g,'#3a4858',7+legA|0,ly,2,3); pxl(g,'#3a4858',10+legB|0,ly,2,3);
+  pxl(g,'#5a6a7a',6,8+bob|0,7,6); pxl(g,'#d8b088',8,4+bob|0,3,3); pxl(g,'#4a3a2a',7,2+bob|0,5,2);
+  if(job==='wood'){ const chop=Math.sin(work*TAU)*3; pxl(g,'#7a5a3a',12,6+bob+chop|0,1,6); pxl(g,'#9aa2ae',11,4+bob+chop|0,4,3); }
+  else if(job==='cook'){ const stir=Math.sin(work*TAU*2)*2; pxl(g,'#8a5030',11+stir|0,9+bob|0,4,3); pxl(g,'#ffd070',12+stir|0,8+bob|0,2,1); }
+}
+
+function drawDeathPx(g,f,n,opts={}){
+  const {kind='marauder',warden=false}=opts, col=kind==='shade'?'#5a3868':(warden?'#6a3858':'#5a5a68');
+  const p=f/n, sink=p*5, fade=1-p;
+  g.globalAlpha=fade;
+  if(kind==='shade'){
+    pxl(g,col,6,8+sink|0,7,8-p*4|0); pxl(g,'#9a78b8',8,5+sink|0,3,2);
+    for(let i=0;i<3;i++) pxl(g,'#c048ff',4+i*4,2+sink-p*6|0,1,1);
+    g.globalAlpha=1; return;
+  }
+  pxl(g,'#3a3028',7,14+sink|0,2,3-p*2|0); pxl(g,'#3a3028',10,14+sink|0,2,3-p*2|0);
+  pxl(g,col,6,9+sink|0,7,6-p*3|0); pxl(g,'#2a2830',7,3+sink|0,5,3-p*2|0);
+  g.globalAlpha=1;
+}
+
+function drawObjTimber(g){ opx(g,'#4a3421',6,10,2,4); opx(g,'#3d5a35',3,2,10,8); opx(g,'#476a3d',2,1,5,5); opx(g,'#476a3d',9,0,6,6); }
+function drawObjBoulder(g){ opx(g,'#4a4c58',2,6,12,7); opx(g,'#5a5c6a',5,4,6,5); opx(g,'#3a3c48',8,8,4,3); }
+function drawObjBush(g){ opx(g,'#3a6a3a',2,7,5,5); opx(g,'#3a6a3a',9,6,5,6); opx(g,'#5a9a4a',6,4,5,5); }
+function drawObjCrate(g){ opx(g,'#6a5038',2,4,12,9); g.strokeStyle='#4a3828'; g.lineWidth=1; g.strokeRect(OPX*2,OPX*4,OPX*12,OPX*9); g.beginPath(); g.moveTo(OPX*2,OPX*4); g.lineTo(OPX*8,OPX*9); g.lineTo(OPX*14,OPX*4); g.stroke(); }
+function drawObjShroom(g){ opx(g,'#9a58c8',5,8,6,4); opx(g,'#e8d0ff',7,3,2,5); opx(g,'#c080ff',4,7,8,2); }
+function drawObjDoorOpen(g){ opx(g,'#6a5890',1,1,14,12); opx(g,'#ffe9b0',4,3,8,8); opx(g,'#8a70b0',0,0,2,14); opx(g,'#8a70b0',14,0,2,14); }
+function drawObjDoorLock(g){ opx(g,'#6a3030',1,1,14,12); opx(g,'#c04040',6,5,4,4); opx(g,'#4a2020',0,0,2,14); opx(g,'#4a2020',14,0,2,14); }
+
+let SPRITES=null, OBJ_SPRITES=null, SPRITE_ATLAS=null;
+function initSprites(){
+  SPRITES={
+    cultist:{
+      idle:mkDirFrames((g,f,n,o)=>drawCultistPx(g,f,n,{...o,idleBob:true,cloak:'#7a3040'}),4),
+      walk:mkDirFrames((g,f,n,o)=>drawCultistPx(g,f,n,{...o,phase:f/n,cloak:'#7a3040'}),6),
+      attack:mkDirFrames((g,f,n,o)=>drawCultistPx(g,f,n,{...o,arm:-2+f*2,lunge:f*1.5,phase:0}),4),
+      heavy:mkDirFrames((g,f,n,o)=>drawCultistPx(g,f,n,{...o,arm:f<n*0.5?-4+f*3:1,lunge:f>n*0.5?(f-n*0.5)*3:0,lean:2}),5),
+      mine:mkDirFrames((g,f,n,o)=>drawCultistPx(g,f,n,{...o,mine:true,arm:-3+f*5}),3),
+      guard:mkDirFrames((g,f,n,o)=>drawCultistPx(g,f,n,{...o,guard:true,idleBob:true}),2),
+      drink:mkDirFrames((g,f,n,o)=>drawCultistPx(g,f,n,{...o,drink:true,idleBob:true}),3),
+      hurt:mkDirFrames((g,f,n,o)=>drawCultistPx(g,f,n,{...o,arm:3,lean:-1,cloak:'#a04040'}),2),
+      death:mkDirFrames((g,f,n)=>drawDeathPx(g,f,n,{kind:'marauder'}),6),
+    },
+    marauder:{
+      idle:mkDirFrames((g,f,n,o)=>drawMarauderPx(g,f,n,{...o,phase:f/n*0.5}),3),
+      walk:mkDirFrames((g,f,n,o)=>drawMarauderPx(g,f,n,{...o,phase:f/n}),6),
+      windup:mkDirFrames((g,f,n,o)=>drawMarauderPx(g,f,n,{...o,windup:f/n}),3),
+      strike:mkDirFrames((g,f,n,o)=>drawMarauderPx(g,f,n,{...o,strike:f/n}),3),
+      death:mkDirFrames((g,f,n)=>drawDeathPx(g,f,n,{kind:'marauder'}),6),
+    },
+    shade:{
+      float:mkDirFrames((g,f,n,o)=>drawShadePx(g,f,n,o),8),
+      windup:mkDirFrames((g,f,n,o)=>drawShadePx(g,f,n,o),3),
+      strike:mkDirFrames((g,f,n,o)=>{ drawShadePx(g,f,n,o); if(o.dir==='e') pxl(g,'#c048ff',14,8,4,1); },3),
+      death:mkDirFrames((g,f,n)=>drawDeathPx(g,f,n,{kind:'shade'}),6),
+    },
+    brute:{
+      walk:mkDirFrames((g,f,n,o)=>drawBrutePx(g,f,n,{...o,phase:f/n}),6),
+      windup:mkDirFrames((g,f,n,o)=>drawBrutePx(g,f,n,{...o,windup:f/n}),3),
+      strike:mkDirFrames((g,f,n,o)=>drawBrutePx(g,f,n,{...o,strike:f/n}),3),
+      death:mkDirFrames((g,f,n)=>drawDeathPx(g,f,n,{kind:'brute'}),6),
+    },
+    warden:{
+      walk:mkDirFrames((g,f,n,o)=>drawBrutePx(g,f,n,{...o,phase:f/n,warden:true}),6),
+      windup:mkDirFrames((g,f,n,o)=>drawBrutePx(g,f,n,{...o,windup:f/n,warden:true}),4),
+      strike:mkDirFrames((g,f,n,o)=>drawBrutePx(g,f,n,{...o,strike:f/n,warden:true}),4),
+      death:mkDirFrames((g,f,n)=>drawDeathPx(g,f,n,{kind:'brute',warden:true}),6),
+    },
+    villager:{
+      idle:mkDirFrames((g,f,n,o)=>drawVillagerPx(g,f,n,{...o,phase:f/n*0.3}),4),
+      walk:mkDirFrames((g,f,n,o)=>drawVillagerPx(g,f,n,{...o,phase:f/n}),6),
+      chop:mkDirFrames((g,f,n,o)=>drawVillagerPx(g,f,n,{...o,job:'wood',work:f/n}),4),
+      cook:mkDirFrames((g,f,n,o)=>drawVillagerPx(g,f,n,{...o,job:'cook',work:f/n}),6),
+    },
+  };
+  OBJ_SPRITES={
+    [TT.TIMBER]:mkObj('timber',drawObjTimber),
+    [TT.BOULDER]:mkObj('boulder',drawObjBoulder),
+    [TT.BUSH]:mkObj('bush',drawObjBush),
+    [TT.CRATE]:mkObj('crate',drawObjCrate),
+    [TT.SHROOM]:mkObj('shroom',drawObjShroom),
+    door_open:mkObj('door',drawObjDoorOpen),
+    door_lock:mkObj('doorL',drawObjDoorLock),
+  };
+  SPRITE_ATLAS=buildSpriteAtlas(SPRITES,OBJ_SPRITES);
+}
+
+function buildSpriteAtlas(sprites,objs){
+  const fw=SW*PX, fh=SH*PX, ow=OSW*OPX, oh=OSH*OPX, pad=2;
+  const entries=[], rowH=Math.max(fh,oh)+pad;
+  let x=pad, y=pad, rowW=0, atlasW=1024, atlasH=0;
+  function pack(name,img){
+    if(x+img.width+pad>atlasW){ x=pad; y+=rowH; rowW=0; }
+    entries.push({name, x,y,w:img.width,h:img.height});
+    rowW=Math.max(rowW,x+img.width);
+    x+=img.width+pad;
+    atlasH=Math.max(atlasH,y+img.height+pad);
+  }
+  for(const [kind,sheet] of Object.entries(sprites)){
+    for(const [anim,dirs] of Object.entries(sheet)){
+      if(!dirs||!dirs.e) continue;
+      for(const dir of ['e','s','n']){
+        (dirs[dir]||[]).forEach((img,i)=>pack(`${kind}.${anim}.${dir}.${i}`,img));
+      }
+    }
+  }
+  for(const [k,img] of Object.entries(objs)) pack(`obj.${k}`,img);
+  atlasW=Math.min(2048,Math.max(512,rowW+pad));
+  const atlas=document.createElement('canvas'); atlas.width=atlasW; atlas.height=atlasH||64;
+  const g=atlas.getContext('2d'); g.fillStyle='#000'; g.fillRect(0,0,atlasW,atlasH);
+  const rects={};
+  for(const e of entries){
+    const img=findSpriteImg(sprites,objs,e.name);
+    if(img){ g.drawImage(img,e.x,e.y); rects[e.name]={x:e.x,y:e.y,w:e.w,h:e.h}; }
+  }
+  return {canvas:atlas, rects, manifest:rects};
+}
+function findSpriteImg(sprites,objs,path){
+  if(path.startsWith('obj.')){ return objs[path.slice(4)]; }
+  const [kind,anim,dir,fi]=path.split('.');
+  const sheet=sprites[kind]?.[anim];
+  return sheet?.[dir]?.[+fi];
+}
+
+async function exportSpriteAtlas(){
+  if(!SPRITE_ATLAS) return;
+  const dl=(name,data)=>{ const a=document.createElement('a'); a.download=name; a.href=data; a.click(); };
+  dl('atlas.png',SPRITE_ATLAS.canvas.toDataURL('image/png'));
+  dl('atlas.json','data:application/json,'+encodeURIComponent(JSON.stringify(SPRITE_ATLAS.manifest,null,2)));
+  msg('Sprite atlas exported (atlas.png + atlas.json).',3);
+}
+async function loadExternalSprites(){
+  try{
+    const [mr,ir]=await Promise.all([fetch('sprites/atlas.json'),fetch('sprites/atlas.png')]);
+    if(!mr.ok||!ir.ok) return;
+    const manifest=await mr.json(), blob=await ir.blob();
+    const url=URL.createObjectURL(blob);
+    const img=new Image();
+    await new Promise((res,rej)=>{ img.onload=res; img.onerror=rej; img.src=url; });
+    SPRITE_ATLAS={canvas:img, rects:manifest, external:true};
+    URL.revokeObjectURL(url);
+  }catch(e){}
+}
+
+function pickPlayerAnim(){
+  const s=player.state, t=player.t, dir=faceToDir(s==='roll'?player.rollDir:player.face);
+  if(s==='attack') return {set:'attack', fi:Math.min(3,Math.floor(t/0.32*4)), dir};
+  if(s==='heavy') return {set:'heavy', fi:Math.min(4,Math.floor(t/0.74*5)), dir};
+  if(s==='mine') return {set:'mine', fi:Math.min(2,Math.floor(t/0.24*3)), dir};
+  if(s==='guard') return {set:'guard', fi:Math.floor(game.time*4)%2, dir};
+  if(s==='drink') return {set:'drink', fi:Math.min(2,Math.floor(t/0.9*3)), dir};
+  if(s==='hurt') return {set:'hurt', fi:Math.floor(t*12)%2, dir};
+  if(s==='roll') return {set:'walk', fi:Math.floor(player.walkCycle*6)%6, dir};
+  if(s==='idle'&&player.moving) return {set:'walk', fi:Math.floor(player.walkCycle*6)%6, dir};
+  return {set:'idle', fi:Math.floor(game.time*3)%4, dir};
+}
+
+function pickEnemyAnim(e){
+  const dir=faceToDir(e.face);
+  if(e.state==='dying'){
+    const sheet=SPRITES[e.kind==='shade'?'shade':e.kind==='warden'?'warden':e.kind==='brute'?'brute':'marauder'];
+    const frames=sheet.death;
+    const fi=Math.min(frames.e.length-1,Math.floor(e.deathT/e.deadLife*frames.e.length));
+    return {sheet, set:'death', fi, dir};
+  }
+  if(e.kind==='shade'){
+    const sh=SPRITES.shade;
+    if(e.state==='windup') return {sheet:sh, set:'windup', fi:Math.min(sh.windup.e.length-1,Math.floor(e.t/e.windup*sh.windup.e.length)), dir};
+    if(e.state==='strike') return {sheet:sh, set:'strike', fi:Math.min(sh.strike.e.length-1,Math.floor(e.t/e.strike*sh.strike.e.length)), dir};
+    return {sheet:sh, set:'float', fi:Math.floor(e.walkCycle*8)%sh.float.e.length, dir};
+  }
+  const big=e.kind==='brute'||e.kind==='warden';
+  const sheet=big?(e.kind==='warden'?SPRITES.warden:SPRITES.brute):SPRITES.marauder;
+  if(e.state==='windup') return {sheet, set:'windup', fi:Math.min(sheet.windup.e.length-1,Math.floor(e.t/e.windup*sheet.windup.e.length)), dir};
+  if(e.state==='strike') return {sheet, set:'strike', fi:Math.min(sheet.strike.e.length-1,Math.floor(e.t/e.strike*sheet.strike.e.length)), dir};
+  if(e.moving) return {sheet, set:'walk', fi:Math.floor(e.walkCycle*6)%sheet.walk.e.length, dir};
+  if(sheet.idle) return {sheet, set:'idle', fi:Math.floor(game.time*3+e.x)%sheet.idle.e.length, dir};
+  return {sheet, set:'walk', fi:0, dir};
+}
+
+function drawSpriteAnim(animSet,fi,dir,x,y,opts={}){
+  const {alpha=1,yOff=0,scale=SPR_SCALE,flip=null}=opts;
+  const frames=resolveDirFrames(animSet,dir);
+  const img=frames?frames[fi%frames.length]:null;
+  if(!img) return;
+  const doFlip=flip!==null?flip:(dir==='w');
+  cx.save();
+  cx.globalAlpha=alpha;
+  cx.imageSmoothingEnabled=false;
+  cx.translate(x,y+yOff);
+  if(doFlip) cx.scale(-1,1);
+  const w=img.width*scale, h=img.height*scale;
+  cx.drawImage(img,-w/2,-h*0.82,w,h);
+  cx.restore();
+  cx.globalAlpha=1;
+  cx.imageSmoothingEnabled=true;
+}
+function drawSpriteFrame(img,x,y,face,alpha=1,yOff=0,scale=SPR_SCALE){
+  drawSpriteAnim({e:[img]},0,faceToDir(face),x,y,{alpha,yOff,scale});
+}
+function drawObjSprite(key,x,y,shake=0,scale=1.85,alpha=1,glow=null){
+  const img=OBJ_SPRITES?.[key]; if(!img) return;
+  cx.save();
+  cx.globalAlpha=alpha;
+  cx.imageSmoothingEnabled=false;
+  cx.translate(x+shake,y);
+  const w=img.width*scale, h=img.height*scale;
+  if(glow){ cx.shadowColor=glow; cx.shadowBlur=12; }
+  cx.drawImage(img,-w/2,-h*0.72,w,h);
+  cx.restore();
+  cx.globalAlpha=1;
+  cx.imageSmoothingEnabled=true;
+}
+
 // ---------- town entities ----------
 const town={
   hearth:{x:TOWN.w/2,y:TOWN.h/2-40,r:26},
   gate:{x:TOWN.w-60,y:TOWN.h/2,r:44},
   woodpile:{x:TOWN.w/2-180,y:TOWN.h/2+120},
-  huts:[ {x:TOWN.w/2-260,y:TOWN.h/2-180}, {x:TOWN.w/2+220,y:TOWN.h/2-200}, {x:TOWN.w/2+280,y:TOWN.h/2+140} ],
+  huts:[
+    {x:TOWN.w/2-260,y:TOWN.h/2-180,repaired:false,cost:12,perk:'workers',perkDesc:'+1 villager job slot'},
+    {x:TOWN.w/2+220,y:TOWN.h/2-200,repaired:false,cost:18,perk:'flasks',perkDesc:'+1 flask capacity'},
+    {x:TOWN.w/2+280,y:TOWN.h/2+140,repaired:false,cost:25,perk:'granary',perkDesc:'Passive wood while in halls'},
+  ],
   villagers:[],
   trees:[],
 };
@@ -169,62 +832,339 @@ const town={
     if(Math.hypot(x-town.gate.x,y-town.gate.y)>140) town.trees.push({x,y,r:15,decor:true}); } }
 const VNAMES=['Maren','Tobin','Isolde','Garrick','Petra','Aldous','Wren','Cassia'];
 
-// ---------- wilds entities ----------
-const wilds={ gate:{x:70,y:WILDS.h/2,r:44}, trees:[], rocks:[], camps:[], enemies:[], cages:[], pickups:[] };
-const rngW = mulberry32(1337);
-function buildWilds(){
-  wilds.trees.length=0; wilds.rocks.length=0; wilds.camps.length=0; wilds.enemies.length=0;
-  const rng=mulberry32(9001);
-  wilds.camps=[
-    {x:900,y:520},
-    {x:1750,y:1350},
-    {x:2150,y:640},
-  ];
-  // trees & rocks, avoiding camps and the gate corridor
-  for(let i=0;i<70;i++){
-    const x=140+rng()*(WILDS.w-280), y=100+rng()*(WILDS.h-200);
-    if(Math.hypot(x-wilds.gate.x,y-wilds.gate.y)<220) continue;
-    if(wilds.camps.some(c=>Math.hypot(x-c.x,y-c.y)<190)) continue;
-    wilds.trees.push({x,y,r:15,hp:3,shakeT:0});
+// ---------- dungeon (connected rooms, destructible tiles) ----------
+const dungeon={rooms:{},current:null,pickups:[],transition:null,visited:new Set(),runSeed:9001};
+let cagesBroken=0;
+let dungeonRun=0;
+
+const THEME_POOLS={
+  crypt:{tiles:[TT.TIMBER,TT.CRATE,TT.BUSH],scatter:[5,8],enemy:[]},
+  forest:{tiles:[TT.TIMBER,TT.TIMBER,TT.CRATE,TT.BUSH],scatter:[10,15],enemy:['marauder','marauder']},
+  grove:{tiles:[TT.BUSH,TT.SHROOM,TT.SHROOM,TT.TIMBER],scatter:[8,12],enemy:['marauder']},
+  mine:{tiles:[TT.BOULDER,TT.BOULDER,TT.CRATE,TT.SHROOM],scatter:[9,13],enemy:['brute','marauder']},
+  prison:{tiles:[TT.CRATE,TT.BOULDER],scatter:[3,6],enemy:['marauder']},
+  ritual:{tiles:[TT.BOULDER,TT.CRATE,TT.SHROOM],scatter:[5,9],enemy:['brute','marauder','marauder']},
+};
+const ROOM_NAMES={
+  crypt:['Threshold Passage','Dusty Antechamber','Collapsed Entry'],
+  forest:['Fallen Timber Hall','Rootbound Chamber','Hollow Trunk Room'],
+  grove:['Sporelit Glen','Fungal Nook','Mycelium Den'],
+  mine:['Collapsed Vein','Ore-Laced Tunnel','Rubble Shaft'],
+  prison:['Iron Cage Cell','Warden\'s Hold','Chains Room'],
+  ritual:['Ritual Pit','Cultist Sanctum','Bloodstone Chamber'],
+};
+
+function makeTile(t,hp){ return {t,hp:hp!==undefined?hp:TILE_DEF[t]?.hp||0,shakeT:0}; }
+function fillRoom(tw,th,theme){
+  const tiles=[];
+  for(let y=0;y<th;y++){
+    tiles[y]=[];
+    for(let x=0;x<tw;x++){
+      const edge=x===0||y===0||x===tw-1||y===th-1;
+      tiles[y][x]=edge?makeTile(TT.WALL):makeTile(TT.FLOOR);
+    }
   }
-  for(let i=0;i<22;i++){
-    const x=140+rng()*(WILDS.w-280), y=100+rng()*(WILDS.h-200);
-    if(Math.hypot(x-wilds.gate.x,y-wilds.gate.y)<200) continue;
-    if(wilds.camps.some(c=>Math.hypot(x-c.x,y-c.y)<160)) continue;
-    wilds.rocks.push({x,y,r:13});
+  return {tiles,theme};
+}
+function carveDoor(tiles,tw,th,side){
+  const mid=side==='n'||side==='s'?Math.floor(tw/2):Math.floor(th/2);
+  for(let i=-1;i<=1;i++){
+    if(side==='n'){ tiles[0][mid+i]=makeTile(TT.FLOOR); tiles[1][mid+i]=makeTile(TT.FLOOR); }
+    if(side==='s'){ tiles[th-1][mid+i]=makeTile(TT.FLOOR); tiles[th-2][mid+i]=makeTile(TT.FLOOR); }
+    if(side==='w'){ tiles[mid+i][0]=makeTile(TT.FLOOR); tiles[mid+i][1]=makeTile(TT.FLOOR); }
+    if(side==='e'){ tiles[mid+i][tw-1]=makeTile(TT.FLOOR); tiles[mid+i][tw-2]=makeTile(TT.FLOOR); }
   }
-  // enemies per camp
-  const layouts=[['marauder','marauder'],['marauder','marauder','brute'],['brute','marauder']];
-  wilds.camps.forEach((c,i)=>{
-    layouts[i].forEach((kind,j)=>{
-      const a=(j/layouts[i].length)*TAU+i, d=70+j*30;
-      wilds.enemies.push(makeEnemy(kind, c.x+Math.cos(a)*d, c.y+Math.sin(a)*d, c));
-    });
+}
+function scatterTiles(tiles,tw,th,rng,pool,n,pad=2){
+  let placed=0, guard=0;
+  while(placed<n&&guard++<800){
+    const x=pad+Math.floor(rng()*(tw-pad*2)), y=pad+Math.floor(rng()*(th-pad*2));
+    if(tiles[y][x].t!==TT.FLOOR) continue;
+    const t=pool[Math.floor(rng()*pool.length)];
+    if(TILE_DEF[t].solid){
+      let blocked=false;
+      for(let dy=-1;dy<=1;dy++) for(let dx=-1;dx<=1;dx++){
+        const nx=x+dx,ny=y+dy;
+        if(nx<1||ny<1||nx>=tw-1||ny>=th-1) continue;
+        if(tiles[ny][nx].t!==TT.FLOOR&&tiles[ny][nx].t!==TT.BUSH&&tiles[ny][nx].t!==TT.SHROOM) blocked=true;
+      }
+      if(blocked) continue;
+    }
+    tiles[y][x]=makeTile(t);
+    placed++;
+  }
+}
+function tileCenter(tx,ty){ return {x:tx*TILE_SZ+TILE_SZ/2,y:ty*TILE_SZ+TILE_SZ/2}; }
+function worldToTile(x,y){ return {tx:Math.floor(x/TILE_SZ),ty:Math.floor(y/TILE_SZ)}; }
+function getTile(r,tx,ty){
+  if(tx<0||ty<0||tx>=r.tw||ty>=r.th) return makeTile(TT.WALL);
+  return r.tiles[ty][tx];
+}
+function isSolidTile(tile){
+  if(!tile||tile.t===TT.FLOOR||tile.hp<=0&&tile.t!==TT.WALL) return false;
+  return TILE_DEF[tile.t]?.solid||tile.t===TT.WALL;
+}
+function doorZone(r,side){
+  const px=roomPx(r), mid=side==='n'||side==='s'?px.w/2:px.h/2;
+  if(side==='w') return {x:0,y:mid-56,w:56,h:112};
+  if(side==='e') return {x:px.w-56,y:mid-56,w:56,h:112};
+  if(side==='n') return {x:mid-56,y:0,w:112,h:56};
+  if(side==='s') return {x:mid-56,y:px.h-56,w:112,h:56};
+}
+function spawnAtDoor(r,side){
+  const px=roomPx(r), mid=side==='n'||side==='s'?px.w/2:px.h/2;
+  if(side==='w') return {x:TILE_SZ*2.2,y:mid};
+  if(side==='e') return {x:px.w-TILE_SZ*2.2,y:mid};
+  if(side==='n') return {x:mid,y:TILE_SZ*2.2};
+  if(side==='s') return {x:mid,y:px.h-TILE_SZ*2.2};
+  return {x:px.w/2,y:px.h/2};
+}
+const OPP={n:'s',s:'n',e:'w',w:'e'};
+
+function roomAliveCount(r){ return r.enemies.filter(e=>!e.dead&&e.state!=='dying').length; }
+function isRoomCleared(r){ return r.cleared||roomAliveCount(r)===0; }
+function checkRoomClear(r){
+  if(r.cleared||roomAliveCount(r)>0) return;
+  r.cleared=true;
+  sfx('clear');
+  msg('The archway unseals — the way is open.',2.8);
+  const px=roomPx(r);
+  spawnParts(px.w/2,px.h/2,16,'#ffe9b0',100,0.8);
+  if(r.roomType==='boss') triggerBeat('warden','The Warden falls. The halls shudder — for now.');
+  saveGame();
+}
+function applyHutPerks(){
+  const rep=town.huts.filter(h=>h.repaired);
+  game.maxWorkers=2+(rep.some(h=>h.perk==='workers')?1:0);
+  player.maxFlasks=3+(rep.some(h=>h.perk==='flasks')?1:0);
+  game.hallPassiveWood=rep.some(h=>h.perk==='granary');
+  if(town.huts.every(h=>h.repaired)) triggerBeat('town_restored','All huts stand. Duskhold remembers what it was.');
+}
+function applyExpeditionBuff(){
+  const b=player.expeditionBuff;
+  player.maxhp=100+(b?.hp||0);
+  player.hp=Math.min(player.hp,player.maxhp);
+}
+
+function pickTheme(rng,depth,maxDepth){
+  if(depth<=1) return rng()<0.6?'crypt':'forest';
+  if(depth>=maxDepth-1) return rng()<0.5?'ritual':'prison';
+  if(depth>=maxDepth-2) return ['mine','grove','prison'][Math.floor(rng()*3)];
+  return ['crypt','forest','grove','mine'][Math.floor(rng()*4)];
+}
+function generateGraph(rng,target=7){
+  const dirs=[{d:'n',dx:0,dy:-1,opp:'s'},{d:'e',dx:1,dy:0,opp:'w'},{d:'s',dx:0,dy:1,opp:'n'},{d:'w',dx:-1,dy:0,opp:'e'}];
+  const grid=new Map();
+  const meta=[];
+  const byId={};
+  const entry={id:'r0',gx:0,gy:0,doors:{},depth:0};
+  grid.set('0,0','r0'); meta.push(entry); byId['r0']=entry;
+  const frontier=['r0'];
+  let idx=1, maxDepth=0;
+  while(meta.length<target&&frontier.length){
+    const rid=frontier[Math.floor(rng()*frontier.length)];
+    const r=byId[rid];
+    const order=dirs.map((_,i)=>i).sort(()=>rng()-0.5);
+    let grew=false;
+    for(const di of order){
+      if(meta.length>=target) break;
+      const {d,dx,dy,opp}=dirs[di];
+      const nx=r.gx+dx,ny=r.gy+dy,key=nx+','+ny;
+      if(grid.has(key)) continue;
+      const nid='r'+idx++, depth=r.depth+1;
+      maxDepth=Math.max(maxDepth,depth);
+      const nr={id:nid,gx:nx,gy:ny,doors:{[opp]:rid},depth};
+      nr.doors[d]=undefined;
+      r.doors[d]=nid;
+      grid.set(key,nid); meta.push(nr); byId[nid]=nr;
+      frontier.push(nid); grew=true; break;
+    }
+    if(!grew) frontier.splice(frontier.indexOf(rid),1);
+  }
+  entry.doors.w='town';
+  return {meta,byId,entryId:'r0',maxDepth};
+}
+
+function buildDungeon(){
+  dungeon.pickups.length=0;
+  const rng=mulberry32(dungeon.runSeed+dungeonRun++);
+  const {meta,entryId,maxDepth}=generateGraph(rng,7+Math.floor(rng()*2));
+  dungeon.rooms={};
+  dungeon.current=entryId;
+  dungeon.visited=new Set([entryId]);
+
+  const cageRooms=meta.filter(m=>m.id!==entryId)
+    .sort((a,b)=>b.depth-a.depth)
+    .slice(0,2);
+  let cageIdx=0;
+  const deepest=meta.reduce((a,b)=>b.depth>a.depth?b:a,meta[0]);
+  const midRooms=meta.filter(m=>m.id!==entryId&&m.id!==deepest.id);
+  const pickMid=()=>midRooms.splice(Math.floor(rng()*midRooms.length),1)[0];
+  const treasureM=pickMid(); const eliteM=pickMid(); const shrineM=pickMid();
+
+  meta.forEach((m,i)=>{
+    let roomType='normal';
+    if(m.id===entryId) roomType='entry';
+    else if(m.id===deepest.id) roomType='boss';
+    else if(treasureM&&m.id===treasureM.id) roomType='treasure';
+    else if(eliteM&&m.id===eliteM.id) roomType='elite';
+    else if(shrineM&&m.id===shrineM.id) roomType='shrine';
+
+    const theme=m.id===entryId?'crypt':pickTheme(rng,m.depth,maxDepth);
+    const tw=16+Math.floor(rng()*6), th=12+Math.floor(rng()*5);
+    const room=fillRoom(tw,th,theme);
+    for(const d of ['n','e','s','w']) if(m.doors[d]&&m.doors[d]!=='town') carveDoor(room.tiles,tw,th,d);
+    if(m.doors.w==='town'||m.doors.w) carveDoor(room.tiles,tw,th,'w');
+    const pool=THEME_POOLS[theme]||THEME_POOLS.crypt;
+    let sc=pool.scatter[0]+Math.floor(rng()*(pool.scatter[1]-pool.scatter[0]+1));
+    if(roomType==='treasure') sc+=10;
+    scatterTiles(room.tiles,tw,th,rng,pool.tiles,sc);
+    const typeNames={treasure:'Hoard Chamber',elite:'Elite Den',shrine:'Shrine of Rations',boss:'Warden\'s Throne'};
+    const names=ROOM_NAMES[theme]||ROOM_NAMES.crypt;
+    const name=typeNames[roomType]||names[Math.floor(rng()*names.length)];
+    const doors={};
+    for(const d of ['n','e','s','w']) if(m.doors[d]) doors[d]=m.doors[d];
+
+    const enemies=[];
+    const isEntry=m.id===entryId;
+    if(roomType==='boss'){
+      const c=tileCenter(Math.floor(tw/2),Math.floor(th/2));
+      enemies.push(makeEnemy('warden',c.x,c.y,null));
+    } else if(roomType==='elite'){
+      const c=tileCenter(Math.floor(tw/2)+40,Math.floor(th/2));
+      enemies.push(makeEnemy('brute',c.x,c.y,null));
+    } else if(roomType!=='treasure'&&roomType!=='shrine'&&!isEntry){
+      const epool=m.depth>=maxDepth-1?THEME_POOLS.ritual.enemy:pool.enemy;
+      if(epool.length){
+        const spots=[];
+        for(let y=3;y<th-3;y++) for(let x=3;x<tw-3;x++)
+          if(room.tiles[y][x].t===TT.FLOOR) spots.push({x,y});
+        for(let ei=0;ei<epool.length&&spots.length;ei++){
+          const sp=spots.splice(Math.floor(rng()*spots.length),1)[0];
+          const c=tileCenter(sp.x,sp.y);
+          enemies.push(makeEnemy(epool[ei],c.x,c.y,null));
+        }
+      }
+    }
+
+    let shrine=null;
+    if(roomType==='shrine') shrine={tx:Math.floor(tw/2),ty:Math.floor(th/2),used:false};
+
+    let cage=null;
+    if(cageIdx<cageRooms.length&&cageRooms[cageIdx].id===m.id){
+      if(cagesBroken<=cageIdx){
+        const cx=Math.floor(tw/2), cy=Math.floor(th/2)-1;
+        if(room.tiles[cy][cx].t===TT.FLOOR) cage={tx:cx,ty:cy,hp:3,r:18,shakeT:0};
+      }
+      cageIdx++;
+    }
+
+    dungeon.rooms[m.id]={
+      id:m.id,name,gx:m.gx,gy:m.gy,depth:m.depth,tw,th,...room,
+      doors,enemies,campfire:null,cage,shrine,roomType,
+      cleared:isEntry||roomType==='treasure'||roomType==='shrine'||enemies.length===0,
+    };
+    dungeon.rooms[m.id].enemies.forEach(e=>{ e.room=dungeon.rooms[m.id]; });
+    if(!isEntry&&enemies.length&&rng()<0.35)
+      dungeon.rooms[m.id].campfire={tx:Math.floor(tw/2),ty:Math.floor(th/2)};
   });
 }
-function makeEnemy(kind,x,y,camp){
-  const def = kind==='brute'
-    ? {r:20,speed:78,hp:120,dmg:32,aggroR:270,atkRange:92,windup:0.95,strike:0.30,recover:1.2,flinch:false,col:'#7a4a3a',reach:110}
-    : {r:14,speed:135,hp:45,dmg:16,aggroR:290,atkRange:76,windup:0.52,strike:0.22,recover:0.78,flinch:true,col:'#5a6a4a',reach:92};
-  return {kind,x,y,camp,home:{x,y},...def,maxhp:def.hp,state:'idle',t:0,face:Math.random()*TAU,
-          atkAngle:0,hitDone:false,flash:0,wanderT:1+Math.random()*2,circleDir:Math.random()<0.5?1:-1,strafeT:0,dead:false};
+function makeEnemy(kind,x,y,room){
+  const defs={
+    shade:{r:13,speed:110,hp:28,dmg:10,aggroR:200,atkRange:70,windup:0.75,strike:0.22,recover:0.9,flinch:true,col:'#4a3858',reach:85},
+    warden:{r:24,speed:65,hp:280,dmg:38,aggroR:300,atkRange:100,windup:0.85,strike:0.28,recover:1.0,flinch:false,col:'#5a2848',reach:115},
+    brute:{r:20,speed:78,hp:120,dmg:32,aggroR:270,atkRange:92,windup:0.95,strike:0.30,recover:1.2,flinch:false,col:'#7a4a3a',reach:110},
+    marauder:{r:14,speed:135,hp:45,dmg:16,aggroR:290,atkRange:76,windup:0.52,strike:0.22,recover:0.78,flinch:true,col:'#5a6a4a',reach:92},
+  };
+  const def=defs[kind]||defs.marauder;
+  return {kind,x,y,room,home:{x,y},...def,maxhp:def.hp,state:'idle',t:0,face:Math.random()*TAU,
+    atkAngle:0,hitDone:false,flash:0,wanderT:1+Math.random()*2,circleDir:Math.random()<0.5?1:-1,strafeT:0,dead:false,phase:1,
+    moving:false,walkCycle:0,squash:0};
 }
-// cages with captives (finite — 2 souls to rescue)
-let cagesBroken=0;
-function buildCages(){
-  wilds.cages=[];
-  if(cagesBroken<1) wilds.cages.push({x:1030,y:430,hp:3,r:18,shakeT:0});
-  if(cagesBroken<2) wilds.cages.push({x:2260,y:730,hp:3,r:18,shakeT:0});
+function roomEnemies(){ return currentRoom().enemies; }
+function roomCages(){
+  const r=currentRoom(), out=[];
+  if(r.cage) out.push(r.cage);
+  return out;
 }
-buildWilds(); buildCages();
+function damageTile(r,tx,ty,dmg,mine){
+  const tile=getTile(r,tx,ty);
+  if(!tile.hp||tile.t===TT.FLOOR||tile.t===TT.WALL) return null;
+  tile.hp-=dmg; tile.shakeT=0.25;
+  const c=tileCenter(tx,ty);
+  spawnParts(c.x,c.y,6,TILE_DEF[tile.t].col||'#8a6a3a',110);
+  sfx(mine?'mine':'hit'); hitstop(0.04);
+  if(tile.hp<=0){
+    const def=TILE_DEF[tile.t];
+    tile.t=TT.FLOOR; tile.hp=0;
+    for(let i=0;i<(def.amt||1);i++)
+      dungeon.pickups.push({type:def.drop,x:c.x+(Math.random()*20-10),y:c.y+(Math.random()*20-10),bob:Math.random()*TAU,room:dungeon.current});
+    spawnParts(c.x,c.y,12,def.col,150,0.7);
+    return tile;
+  }
+  return null;
+}
+function tryRoomTransition(){
+  if(dungeon.transition) return;
+  const r=currentRoom(), px=roomPx(r);
+  for(const side of ['w','e','n','s']){
+    const dest=r.doors[side]; if(!dest) continue;
+    const z=doorZone(r,side);
+    if(player.x<z.x||player.x>z.x+z.w||player.y<z.y||player.y>z.y+z.h) continue;
+    if(side==='w'&&dest==='town'){
+      if(player.x>TILE_SZ*1.2) continue;
+      travel(); return;
+    }
+    if(dest!=='town'&&!isRoomCleared(r)){
+      if(!r._lockMsg||game.time-r._lockMsg>1.2){ r._lockMsg=game.time; msg('The archway is sealed — clear the room first.',2); }
+      continue;
+    }
+    if((side==='w'&&player.x>TILE_SZ*2.5)||(side==='e'&&player.x<px.w-TILE_SZ*2.5)||
+       (side==='n'&&player.y>TILE_SZ*2.5)||(side==='s'&&player.y<px.h-TILE_SZ*2.5)) continue;
+    enterRoom(dest,OPP[side]);
+    return;
+  }
+}
+function enterRoom(id,enterSide){
+  player.lock=null;
+  dungeon.current=id;
+  dungeon.visited.add(id);
+  const sp=spawnAtDoor(currentRoom(),enterSide);
+  player.x=sp.x; player.y=sp.y;
+  dungeon.transition={t:0,life:0.35};
+  msg(currentRoom().name,2.5);
+  sfx('pickup');
+}
+function entryRoomId(){ return Object.values(dungeon.rooms).find(r=>r.doors.w==='town')?.id; }
+function isEntryRoom(){ return dungeon.current===entryRoomId(); }
+buildDungeon();
 
 // ---------- start / respawn / travel ----------
-function startGame(){
+function resetNewGame(){
+  localStorage.removeItem(SAVE_KEY);
+  story.beats=new Set(); story.log=[]; story.chapter=0;
+  cagesBroken=0; dungeonRun=0; prologue=null;
+  game.banked={wood:0,food:0};
+  town.huts.forEach(h=>{ h.repaired=false; });
+  town.villagers=[];
+  player.carried={wood:0,food:0}; player.expeditionBuff=null;
+}
+function startGame(fromContinue=false){
   audioInit();
+  if(!story.beats.has('prologue_done')){
+    if(fromContinue){ beginPrologue(); return; }
+    if(!fromContinue) resetNewGame();
+    startCinema(); return;
+  }
   game.state='play'; game.zone='town';
+  if(!fromContinue){ buildDungeon(); applyHutPerks(); applyExpeditionBuff(); }
   player.x=town.hearth.x; player.y=town.hearth.y+80;
-  msg('Duskhold. What remains of it is yours to rebuild.',5);
-  msg('Head through the EAST GATE to scavenge the wilds.',5);
+  player.hp=player.maxhp; player.flasks=player.maxFlasks; player.st=player.maxst;
+  if(!fromContinue&&!story.beats.has('awakening')){
+    msg('Duskhold. What remains of it is yours to rebuild.',5);
+    triggerBeat('awakening','You are the last warden of Duskhold. The hearth is yours to keep.');
+  }
+  saveGame();
 }
 function respawn(){
   game.state='play'; game.zone='town';
@@ -232,15 +1172,22 @@ function respawn(){
   player.hp=player.maxhp; player.st=player.maxst; player.flasks=player.maxFlasks;
   player.state='idle'; player.lock=null; player.iframes=0;
   player.carried={wood:0,food:0};
-  buildWilds(); buildCages();
-  msg('You wake by the hearth. The wilds have grown bold again.',4);
+  buildDungeon();
+  applyExpeditionBuff();
+  msg('You wake by the hearth. The halls have grown bold again.',4);
+  saveGame();
 }
 function travel(){
   player.lock=null;
   if(game.zone==='town'){
+    if(prologue&&prologue.step<3){ msg('The Hearth is not finished speaking.',2); return; }
+    if(prologue&&prologue.step===3){ prologue.step=4; prologue.sub=0; prologue.inHalls=true; }
     game.zone='wilds';
-    player.x=wilds.gate.x+70; player.y=wilds.gate.y;
-    msg('The dusk wilds. Watch your stamina.',3.5);
+    dungeon.current=entryRoomId()||'r0';
+    dungeon.visited=new Set([dungeon.current]);
+    const sp=spawnAtDoor(currentRoom(),'w');
+    player.x=sp.x; player.y=sp.y;
+    if(!prologue) triggerBeat('first_descent','The Halls breathe around you. Somewhere deep, the Warden waits.');
   } else {
     game.zone='town';
     player.x=town.gate.x-70; player.y=town.gate.y;
@@ -251,13 +1198,42 @@ function travel(){
       player.carried={wood:0,food:0};
       sfx('pickup');
     }
+    if(prologue&&prologue.waitReturn){ prologue.step=6; prologue.sub=0; prologue.waitReturn=false; }
+    saveGame();
   }
+}
+function repairNextHut(){
+  const hut=town.huts.find(h=>!h.repaired);
+  if(!hut){ msg('Every hut stands restored. Duskhold grows.',3); return false; }
+  if(game.banked.wood<hut.cost){ msg(`Need ${hut.cost} banked wood to repair the next hut.`,3); return false; }
+  game.banked.wood-=hut.cost;
+  hut.repaired=true;
+  applyHutPerks();
+  sfx('rest');
+  const n=town.huts.filter(h=>h.repaired).length;
+  msg(`${hut.perkDesc} (${n}/${town.huts.length})`,4);
+  spawnParts(hut.x,hut.y,14,'#c09a5a',90,0.7);
+  saveGame();
+  return true;
+}
+function buyRations(){
+  if(game.banked.food<3){ msg('Need 3 banked food for expedition rations.',2.5); return; }
+  game.banked.food-=3;
+  player.expeditionBuff={hp:15};
+  applyExpeditionBuff();
+  player.hp=player.maxhp;
+  sfx('drink');
+  msg('Rations packed: +15 max HP until you rest.',3.5);
+  saveGame();
 }
 function restAtHearth(){
   player.hp=player.maxhp; player.flasks=player.maxFlasks; player.st=player.maxst;
-  buildWilds();
+  player.expeditionBuff=null; player.maxhp=100;
+  buildDungeon();
+  applyHutPerks();
   sfx('rest');
-  msg('The hearth warms you. Flasks refilled — but the wilds stir anew.',4);
+  msg('The hearth warms you. Flasks refilled — a new hall layout stirs.',4);
+  saveGame();
 }
 
 // ---------- combat helpers ----------
@@ -270,57 +1246,76 @@ function aimAngle(){
   const wx=mouse.x+cam.x-VW/2, wy=mouse.y+cam.y-VH/2;
   return Math.atan2(wy-player.y,wx-player.x);
 }
+function mineCheck(){
+  const r=currentRoom(), angle=aimAngle();
+  const hitTiles=new Set();
+  for(let ty=0;ty<r.th;ty++) for(let tx=0;tx<r.tw;tx++){
+    const tile=r.tiles[ty][tx];
+    if(!tile.hp||tile.t===TT.FLOOR||tile.t===TT.WALL) continue;
+    const c=tileCenter(tx,ty);
+    if(dist(player,c)<92+TILE_SZ*0.5 && Math.abs(angDiff(angle,angTo(player,c)))<1.35){
+      const key=tx+','+ty;
+        if(!hitTiles.has(key)){ hitTiles.add(key); damageTile(r,tx,ty,3,true); }
+    }
+  }
+  for(const c of roomCages()){
+    const cc=tileCenter(c.tx,c.ty);
+    if(dist(player,cc)<92+c.r && Math.abs(angDiff(angle,angTo(player,cc)))<1.35){
+      if(!player.atkHits.has(c)){
+        player.atkHits.add(c);
+        c.hp--; c.shakeT=0.25;
+        spawnParts(cc.x,cc.y-10,7,'#b8a888',110);
+        sfx('hit'); hitstop(0.04);
+        if(c.hp<=0){
+          r.cage=null; cagesBroken++;
+          const name=VNAMES[town.villagers.length%VNAMES.length];
+          town.villagers.push({name,x:town.hearth.x+(Math.random()*160-80),y:town.hearth.y+90+Math.random()*60,tx:0,ty:0,wt:0,job:null});
+          sfx('rescue'); shake(4,0.2);
+          msg(`You break the cage — ${name} flees to Duskhold! (${town.villagers.length} villager${town.villagers.length>1?'s':''})`,5);
+          triggerBeat('first_rescue','A soul returns to the hearth. Duskhold is not yet empty.');
+          spawnParts(cc.x,cc.y,18,'#ffe9b0',150,0.9);
+          saveGame();
+        }
+      }
+    }
+  }
+}
 function playerAttackCheck(range,arc,dmg,heavy){
   const targets=[];
   if(game.zone==='wilds'){
-    for(const e of wilds.enemies){ if(e.dead) continue;
+    const r=currentRoom();
+    for(const e of r.enemies){ if(e.dead||e.state==='dying') continue;
       if(dist(player,e)<range+e.r && Math.abs(angDiff(player.atkAngle,angTo(player,e)))<arc) targets.push(e); }
-    for(const t of wilds.trees){ if(t.hp<=0) continue;
-      if(dist(player,t)<range+t.r && Math.abs(angDiff(player.atkAngle,angTo(player,t)))<arc) targets.push(t); }
-    for(const c of wilds.cages){
-      if(dist(player,c)<range+c.r && Math.abs(angDiff(player.atkAngle,angTo(player,c)))<arc) targets.push(c); }
   }
   for(const tgt of targets){
     if(player.atkHits.has(tgt)) continue;
     player.atkHits.add(tgt);
-    if(tgt.kind){ // enemy
-      tgt.hp-=dmg; tgt.flash=0.12;
+    if(tgt.kind){
+      let dmgAmt=dmg+(player.parryBonus?20:0);
+      if(player.parryBonus) player.parryBonus=0;
+      if(tgt.kind==='warden'&&tgt.hp-dmgAmt<=tgt.maxhp*0.5&&tgt.phase===1){
+        tgt.phase=2; tgt.speed*=1.2; tgt.windup*=0.75;
+        msg('The Warden enters its second veil.',3);
+        spawnParts(tgt.x,tgt.y,20,'#c04888',180,0.9);
+      }
+      tgt.hp-=dmgAmt; tgt.flash=0.12; tgt.squash=1;
       const kb=heavy?170:90, a=angTo(player,tgt);
       tgt.x+=Math.cos(a)*kb*0.16; tgt.y+=Math.sin(a)*kb*0.16;
       spawnParts(tgt.x,tgt.y,heavy?14:8,'#c03030',heavy?190:130);
-      dmgNum(tgt.x,tgt.y,Math.round(dmg));
+      dmgNum(tgt.x,tgt.y,Math.round(dmgAmt));
       if(tgt.state==='idle'||tgt.state==='chase') { tgt.state='chase'; }
       if(tgt.hp<=0){
-        tgt.dead=true; hitstop(0.12); shake(7,0.22); sfx('hitBig');
+        tgt.state='dying'; tgt.deathT=0; tgt.deadLife=tgt.kind==='warden'?0.85:0.55;
+        tgt.hp=0; hitstop(0.12); shake(7,0.22); sfx('hitBig');
         spawnParts(tgt.x,tgt.y,22,'#902020',210,0.8);
-        const drops=tgt.kind==='brute'?2:1;
-        for(let i=0;i<drops;i++) wilds.pickups.push({type:'food',x:tgt.x+(Math.random()*30-15),y:tgt.y+(Math.random()*30-15),bob:Math.random()*TAU});
+        const drops=tgt.kind==='warden'?4:tgt.kind==='brute'?2:1;
+        for(let i=0;i<drops;i++) dungeon.pickups.push({type:'food',x:tgt.x+(Math.random()*30-15),y:tgt.y+(Math.random()*30-15),bob:Math.random()*TAU,room:dungeon.current});
         if(player.lock===tgt) player.lock=null;
+        checkRoomClear(currentRoom());
       } else {
         hitstop(heavy?0.09:0.06); shake(heavy?5:3,0.14); sfx('hit');
-        if(tgt.flinch&&!heavy===false||tgt.flinch){ if(tgt.flinch){ tgt.state='hurt'; tgt.t=0; } }
-        else if(heavy&&tgt.kind==='brute'){ /* brute shrugs lights, staggers on heavy */ tgt.state='hurt'; tgt.t=0; }
-      }
-    } else if(tgt.hp!==undefined){ // tree or cage
-      tgt.hp--; tgt.shakeT=0.25;
-      const isCage = wilds.cages.includes(tgt);
-      spawnParts(tgt.x,tgt.y-10,7,isCage?'#b8a888':'#8a6a3a',110);
-      sfx('hit'); hitstop(0.04);
-      if(tgt.hp<=0){
-        if(isCage){
-          wilds.cages.splice(wilds.cages.indexOf(tgt),1);
-          cagesBroken++;
-          const name=VNAMES[town.villagers.length%VNAMES.length];
-          town.villagers.push({name,x:town.hearth.x+(Math.random()*160-80),y:town.hearth.y+90+Math.random()*60,
-                               tx:0,ty:0,wt:0,job:null});
-          sfx('rescue'); shake(4,0.2);
-          msg(`You break the cage — ${name} flees to Duskhold! (${town.villagers.length} villager${town.villagers.length>1?'s':''})`,5);
-          spawnParts(tgt.x,tgt.y,18,'#ffe9b0',150,0.9);
-        } else {
-          for(let i=0;i<2+Math.floor(Math.random()*2);i++)
-            wilds.pickups.push({type:'wood',x:tgt.x+(Math.random()*34-17),y:tgt.y+(Math.random()*34-17),bob:Math.random()*TAU});
-          spawnParts(tgt.x,tgt.y,14,'#6a4a2a',150,0.7);
-        }
+        if(tgt.flinch){ tgt.state='hurt'; tgt.t=0; }
+        else if(heavy&&tgt.kind==='brute'){ tgt.state='hurt'; tgt.t=0; }
       }
     }
   }
@@ -328,6 +1323,17 @@ function playerAttackCheck(range,arc,dmg,heavy){
 function hurtPlayer(dmg,from){
   if(player.iframes>0||game.state!=='play') return;
   if(player.state==='roll') return;
+  if(player.state==='guard'&&from){
+    if(from.state==='strike'&&from.t<from.strike*0.55){
+      from.state='hurt'; from.t=0; from.hp-=25;
+      player.parryBonus=1; player.st=Math.min(player.maxst,player.st+20);
+      sfx('parry'); hitstop(0.1); shake(6,0.18);
+      msg('Parried!',1.2);
+      return;
+    }
+    dmg=Math.floor(dmg*0.35);
+    player.st=Math.max(0,player.st-12);
+  }
   player.hp-=dmg; player.hurtFlash=0.25; player.iframes=0.5;
   sfx('hurt'); hitstop(0.08); shake(9,0.3);
   spawnParts(player.x,player.y,12,'#d04040',160);
@@ -335,7 +1341,9 @@ function hurtPlayer(dmg,from){
   const a=from?angTo(from,player):player.face+Math.PI;
   player.x+=Math.cos(a)*26; player.y+=Math.sin(a)*26;
   if(player.hp<=0){
-    player.hp=0; game.state='dead'; game.deadT=0; sfx('death');
+    player.hp=0; game.state='dead'; game.deadT=0;
+    player.deathPose={x:player.x,y:player.y,face:player.face,dir:faceToDir(player.face)};
+    sfx('death');
     const lost=player.carried.wood+player.carried.food;
     if(lost>0) msg(`${lost} carried resources lost to the dusk.`,4);
   } else if(player.state!=='roll'){
@@ -351,7 +1359,7 @@ function updatePlayer(dt){
   player.comboWindow=Math.max(0,player.comboWindow-dt);
   // stamina regen
   player.stDelay-=dt;
-  if(player.stDelay<=0&&player.state!=='attack'&&player.state!=='heavy')
+  if(player.stDelay<=0&&player.state!=='attack'&&player.state!=='heavy'&&player.state!=='mine'&&player.state!=='guard')
     player.st=Math.min(player.maxst,player.st+46*dt);
 
   // lock-on toggle
@@ -360,12 +1368,12 @@ function updatePlayer(dt){
     if(player.lock){ player.lock=null; }
     else if(game.zone==='wilds'){
       let best=null,bd=460;
-      for(const e of wilds.enemies){ if(e.dead)continue; const d=dist(player,e); if(d<bd){bd=d;best=e;} }
+      for(const e of roomEnemies()){ if(e.dead||e.state==='dying')continue; const d=dist(player,e); if(d<bd){bd=d;best=e;} }
       player.lock=best;
       if(!best) msg('No foe in reach.',1.2);
     }
   }
-  if(player.lock&&(player.lock.dead||dist(player,player.lock)>620)) player.lock=null;
+  if(player.lock&&(player.lock.dead||player.lock.state==='dying'||dist(player,player.lock)>620)) player.lock=null;
 
   // movement intent
   let mx=0,my=0;
@@ -374,17 +1382,25 @@ function updatePlayer(dt){
   if(keys['KeyA']||keys['ArrowLeft'])mx--;
   if(keys['KeyD']||keys['ArrowRight'])mx++;
   const mlen=Math.hypot(mx,my); if(mlen>0){mx/=mlen;my/=mlen;}
+  player.moving=false;
 
   const S=player.state;
-  if(S==='idle'){
+  const guarding=keys['ShiftLeft']||keys['ShiftRight'];
+  const frozen=prologueBlocksInput();
+  if(S==='idle'&&!guarding&&!frozen){
     const spd=215;
     player.x+=mx*spd*dt; player.y+=my*spd*dt;
-    if(mlen>0){ player.stepT+=dt; if(player.stepT>0.22){player.stepT=0; spawnParts(player.x,player.y+10,1,'#3a3a4a',30,0.4);} }
+    constrainPrologueMove();
+    if(mlen>0){
+      player.moving=true;
+      player.walkCycle+=dt*9;
+      player.stepT+=dt; if(player.stepT>0.28){player.stepT=0; if(game.zone==='wilds') sfx('step'); spawnParts(player.x,player.y+10,1,'#3a3a4a',30,0.4);} }
     player.face = player.lock&&!player.lock.dead ? angTo(player,player.lock) : (mlen>0&&!player.lock?Math.atan2(my,mx):aimAngle());
     // actions
     if(keys['Space']){ keys['Space']=false;
       if(trySpend(25)){ player.state='roll'; player.t=0; player.iframes=0.30;
         player.rollDir = mlen>0?Math.atan2(my,mx):player.face;
+        player.ghosts=[];
         sfx('roll'); spawnParts(player.x,player.y+8,6,'#4a4a5c',70,0.4); } }
     else if(mouse.down||keys['KeyJ']){ mouse.down=false; keys['KeyJ']=false;
       if(trySpend(17)){ player.state='attack'; player.t=0;
@@ -398,12 +1414,44 @@ function updatePlayer(dt){
     else if(keys['KeyF']){ keys['KeyF']=false;
       if(player.flasks>0&&player.hp<player.maxhp){ player.flasks--; player.state='drink'; player.t=0; sfx('drink'); }
       else if(player.flasks<=0) msg('Your flask is empty. Rest at the hearth.',2); }
-    else if(keys['KeyE']){ keys['KeyE']=false; interact(); }
+    else if(keys['KeyG']){ keys['KeyG']=false;
+      if(trySpend(10)){ player.state='mine'; player.t=0;
+        player.atkAngle=aimAngle(); player.face=player.atkAngle; player.atkHits=new Set();
+        sfx('swing'); } }
+    else if(keys['KeyB']&&game.zone==='town'&&dist(player,town.hearth)<70){ keys['KeyB']=false; repairNextHut(); }
+    else if(keys['KeyR']&&game.zone==='town'&&dist(player,town.hearth)<70){ keys['KeyR']=false; buyRations(); }
+    else if(keys['KeyE']){ keys['KeyE']=false; if(!prologueBlocksInput()) interact(); }
+  }
+  else if(S==='idle'&&guarding&&!frozen){
+    player.state='guard'; player.t=0;
+  }
+  else if(S==='guard'){
+    if(!guarding){ player.state='idle'; }
+    else {
+      const spd=95;
+      player.x+=mx*spd*dt; player.y+=my*spd*dt;
+      if(mlen>0){ player.moving=true; player.walkCycle+=dt*7; }
+      player.face=player.lock&&!player.lock.dead?angTo(player,player.lock):(mlen>0?Math.atan2(my,mx):player.face);
+      player.st=Math.max(0,player.st-18*dt);
+      if(player.st<=0) player.state='idle';
+    }
+  }
+  else if(S==='mine'){
+    const DUR=0.24;
+    if(player.t>=0.08&&player.t<=0.16) mineCheck();
+    if(player.t>=DUR){ player.state='idle'; }
   }
   else if(S==='roll'){
     const p=player.t/0.38, spd=430*(1-p*0.45);
     player.x+=Math.cos(player.rollDir)*spd*dt; player.y+=Math.sin(player.rollDir)*spd*dt;
-    if(player.t>=0.38){ player.state='idle'; }
+    player.walkCycle+=dt*14;
+    if(player.t>0.02&&Math.floor(player.t*30)!==Math.floor((player.t-dt)*30))
+      player.ghosts.push({x:player.x,y:player.y,life:0.22,t:0});
+    for(let i=player.ghosts.length-1;i>=0;i--){
+      player.ghosts[i].t+=dt;
+      if(player.ghosts[i].t>=player.ghosts[i].life) player.ghosts.splice(i,1);
+    }
+    if(player.t>=0.38){ player.state='idle'; player.ghosts=[]; }
   }
   else if(S==='attack'){
     const DUR=0.32;
@@ -425,55 +1473,122 @@ function updatePlayer(dt){
     if(player.t>=0.28) player.state='idle';
   }
 
-  // collide with props
-  const props = game.zone==='town'
-    ? [...town.trees, {x:town.hearth.x,y:town.hearth.y,r:22}, ...town.huts.map(h=>({x:h.x,y:h.y,r:38}))]
-    : [...wilds.trees.filter(t=>t.hp>0), ...wilds.rocks, ...wilds.cages];
-  for(const p of props){
-    const d=dist(player,p), min=player.r+p.r-4;
-    if(d<min&&d>0.01){ const a=angTo(p,player); player.x=p.x+Math.cos(a)*min; player.y=p.y+Math.sin(a)*min; }
+  // collide with props / tiles
+  if(game.zone==='town'){
+    const props=[...town.trees,{x:town.hearth.x,y:town.hearth.y,r:22},...town.huts.map(h=>({x:h.x,y:h.y,r:38}))];
+    for(const p of props){
+      const d=dist(player,p), min=player.r+p.r-4;
+      if(d<min&&d>0.01){ const a=angTo(p,player); player.x=p.x+Math.cos(a)*min; player.y=p.y+Math.sin(a)*min; }
+    }
+  } else {
+    collidePlayerTiles();
+    if(!prologue||prologue.inHalls) tryRoomTransition();
   }
   const ws=worldSize();
-  player.x=clamp(player.x,20,ws.w-20); player.y=clamp(player.y,20,ws.h-20);
+  player.x=clamp(player.x,player.r,ws.w-player.r); player.y=clamp(player.y,player.r,ws.h-player.r);
+}
+
+function collidePlayerTiles(){
+  const r=currentRoom();
+  const corners=[[player.x-player.r,player.y-player.r],[player.x+player.r,player.y-player.r],
+    [player.x-player.r,player.y+player.r],[player.x+player.r,player.y+player.r]];
+  for(const [wx,wy] of corners){
+    const {tx,ty}=worldToTile(wx,wy);
+    const tile=getTile(r,tx,ty);
+    if(!isSolidTile(tile)) continue;
+    const c=tileCenter(tx,ty);
+    const a=angTo(c,player);
+    const push=isSolidTile(tile)?TILE_SZ*0.52+player.r:0;
+    player.x=c.x+Math.cos(a)*push; player.y=c.y+Math.sin(a)*push;
+  }
 }
 
 function interact(){
+  if(prologueBlocksInput()) return;
   if(game.zone==='town'){
-    if(dist(player,town.gate)<80){ travel(); return; }
+    if(dist(player,town.gate)<80){
+      if(!prologue||prologue.step>=3){ travel(); return; }
+      return;
+    }
+    if(prologue) return;
     if(dist(player,town.hearth)<70){ restAtHearth(); return; }
+    for(const h of town.huts){
+      if(!h.repaired&&dist(player,h)<55){ repairNextHut(); return; }
+    }
     for(const v of town.villagers){
       if(dist(player,v)<50){
-        if(v.job===null){ v.job='wood'; msg(`${v.name} takes up the axe. (+1 wood / 8s while assigned)`,3.5); }
+        const working=town.villagers.filter(x=>x.job).length;
+        if(v.job===null){
+          if(working>=game.maxWorkers){ msg(`Only ${game.maxWorkers} jobs available. Repair huts to expand.`,3); return; }
+          v.job='wood'; msg(`${v.name} takes up the axe. (+1 wood / 8s, costs food)`,3.5);
+        } else if(v.job==='wood'){ v.job='cook'; msg(`${v.name} tends the cookpot. (1 wood → 1 food / 10s)`,3.5); }
         else { v.job=null; msg(`${v.name} rests.`,2); }
-        return;
+        villagerLine(v); saveGame(); return;
       }
     }
   } else {
-    if(dist(player,wilds.gate)<80){ travel(); return; }
+    if(isEntryRoom()&&dist(player,spawnAtDoor(currentRoom(),'w'))<70){ travel(); return; }
+    const r=currentRoom();
+    if(r.shrine&&!r.shrine.used){
+      const sc=tileCenter(r.shrine.tx,r.shrine.ty);
+      if(dist(player,sc)<60){
+        if(player.carried.food>=2){
+          player.carried.food-=2;
+          r.shrine.used=true;
+          player.st=player.maxst; player.hp=Math.min(player.maxhp,player.hp+35);
+          sfx('rest'); msg('The shrine accepts your offering. Strength returns.',3.5);
+          triggerBeat('shrine','An old god of travel still listens, somewhere beneath the stone.');
+          saveGame();
+        } else msg('The shrine wants 2 carried food.',2);
+        return;
+      }
+    }
   }
+}
+const VILLAGER_LINES={
+  Maren:'The east gate wasn\'t always a mouth. I remember carts, not corridors.',
+  Tobin:'Wood keeps the roof up. Food keeps the hands moving.',
+  Isolde:'I heard the Taken singing from below. Please — don\'t leave us here.',
+  Garrick:'Repair the granary and the halls will feed us while you\'re down there.',
+  Petra:'Cook, chop, or rest. That\'s the whole law of Duskhold now.',
+  Aldous:'The Warden is no marauder. It\'s what the Halls grew to protect themselves.',
+  Wren:'Every cage you break is a voice by the fire again.',
+  Cassia:'Shift your weight. Wait for the wind-up. Even the dark can be parried.',
+};
+function villagerLine(v){
+  const line=VNAMES.includes(v.name)?VILLAGER_LINES[v.name]:null;
+  if(line) msg(`${v.name}: "${line}"`,4);
 }
 
 // ---------- update: enemies ----------
 function updateEnemies(dt){
-  for(const e of wilds.enemies){
+  const r=currentRoom(), px=roomPx(r);
+  for(const e of r.enemies){
     if(e.dead) continue;
+    if(e.state==='dying'){
+      e.deathT+=dt;
+      if(e.deathT>=e.deadLife) e.dead=true;
+      continue;
+    }
     e.t+=dt; e.flash=Math.max(0,e.flash-dt);
+    e.squash=Math.max(0,e.squash-dt*4);
+    e.moving=false;
     const dp=dist(e,player);
+    const prevX=e.x, prevY=e.y;
     switch(e.state){
       case 'idle':
         e.wanderT-=dt;
         if(e.wanderT<=0){ e.wanderT=1.5+Math.random()*2.5; e.face=Math.random()*TAU; }
         e.x+=Math.cos(e.face)*e.speed*0.25*dt; e.y+=Math.sin(e.face)*e.speed*0.25*dt;
-        if(dist(e,e.camp)>170) e.face=angTo(e,e.camp);
+        if(dist(e,e.home)>120) e.face=angTo(e,e.home);
         if(dp<e.aggroR){ e.state='chase'; }
         break;
       case 'chase': {
-        if(dist(e,e.camp)>560){ e.state='leash'; break; }
+        if(dist(e,e.home)>px.w*0.55){ e.state='leash'; break; }
         e.face=angTo(e,player);
         if(dp>e.atkRange*0.92){
           e.x+=Math.cos(e.face)*e.speed*dt; e.y+=Math.sin(e.face)*e.speed*dt;
         } else {
-          // in range: sometimes circle before committing
           e.strafeT-=dt;
           if(e.strafeT<=0){
             if(Math.random()<(e.kind==='marauder'?0.4:0.15)){
@@ -486,7 +1601,7 @@ function updateEnemies(dt){
         }
         break; }
       case 'windup':
-        e.face=lerp(e.face,angTo(e,player),0.06); // slight tracking, escapable
+        e.face=lerp(e.face,angTo(e,player),0.06);
         e.atkAngle=e.face;
         if(e.t>=e.windup){ e.state='strike'; e.t=0; e.hitDone=false; sfx('swing');
           const lun=e.kind==='marauder'?150:60;
@@ -507,51 +1622,81 @@ function updateEnemies(dt){
         if(e.t>=0.32){ e.state='chase'; e.t=0; }
         break;
       case 'leash':
-        e.face=angTo(e,e.camp);
+        e.face=angTo(e,e.home);
         e.x+=Math.cos(e.face)*e.speed*1.1*dt; e.y+=Math.sin(e.face)*e.speed*1.1*dt;
         e.hp=Math.min(e.maxhp,e.hp+30*dt);
-        if(dist(e,e.camp)<120){ e.state='idle'; }
+        if(dist(e,e.home)<80){ e.state='idle'; }
         break;
     }
-    // separation from other enemies
-    for(const o of wilds.enemies){ if(o===e||o.dead)continue;
+    for(const o of r.enemies){ if(o===e||o.dead)continue;
       const d=dist(e,o),min=e.r+o.r;
       if(d<min&&d>0.01){ const a=angTo(o,e); e.x+=Math.cos(a)*(min-d)*0.5; e.y+=Math.sin(a)*(min-d)*0.5; } }
-    e.x=clamp(e.x,20,WILDS.w-20); e.y=clamp(e.y,20,WILDS.h-20);
+    e.x=clamp(e.x,e.r,px.w-e.r); e.y=clamp(e.y,e.r,px.h-e.r);
+    if(Math.hypot(e.x-prevX,e.y-prevY)>0.5) e.moving=true;
+    if(e.moving) e.walkCycle+=dt*(e.state==='chase'?10:5);
   }
 }
 
 // ---------- update: town sim ----------
 function updateTown(dt){
-  // villager job production runs regardless of zone
-  const workers=town.villagers.filter(v=>v.job==='wood').length;
-  if(workers>0){
-    game.jobTimer+=dt*workers;
-    while(game.jobTimer>=8){ game.jobTimer-=8; game.banked.wood++; if(game.zone==='town') spawnParts(town.woodpile.x,town.woodpile.y-8,4,'#8a6a3a',60,0.5); }
+  const workers=town.villagers.filter(v=>v.job==='wood');
+  const cooks=town.villagers.filter(v=>v.job==='cook');
+  if(workers.length){
+    game.jobTimer+=dt*workers.length;
+    while(game.jobTimer>=8){
+      game.jobTimer-=8;
+      if(game.banked.food>0){ game.banked.food--; game.banked.wood++;
+        if(game.zone==='town') spawnParts(town.woodpile.x,town.woodpile.y-8,4,'#8a6a3a',60,0.5);
+      } else {
+        const w=workers.find(v=>v.job==='wood');
+        if(w){ w.job=null; msg(`${w.name} stops — no food to sustain the work.`,3); }
+      }
+    }
+  }
+  if(cooks.length){
+    game.cookTimer+=dt*cooks.length;
+    while(game.cookTimer>=10){
+      game.cookTimer-=10;
+      if(game.banked.wood>0){ game.banked.wood--; game.banked.food++;
+        if(game.zone==='town') spawnParts(town.hearth.x,town.hearth.y,3,'#8ad07a',50,0.5);
+      }
+    }
+  }
+  if(game.hallPassiveWood&&game.zone==='wilds'){
+    game.hallWoodTimer+=dt;
+    if(game.hallWoodTimer>=20){ game.hallWoodTimer=0; player.carried.wood++;
+      if(game.zone==='wilds') dmgNum(player.x,player.y,'+1 wood','#c09a5a'); }
   }
   if(game.zone!=='town') return;
   for(const v of town.villagers){
-    const anchor = v.job==='wood'?town.woodpile:town.hearth;
+    const anchor=v.job==='wood'?town.woodpile:v.job==='cook'?town.hearth:town.hearth;
     v.wt-=dt;
     if(v.wt<=0){ v.wt=2+Math.random()*3;
       v.tx=anchor.x+(Math.random()*160-80); v.ty=anchor.y+40+(Math.random()*100-30); }
     const d=Math.hypot(v.tx-v.x,v.ty-v.y);
-    if(d>6){ const a=Math.atan2(v.ty-v.y,v.tx-v.x); v.x+=Math.cos(a)*46*dt; v.y+=Math.sin(a)*46*dt; }
+    v.moving=d>6;
+    if(v.moving){ const a=Math.atan2(v.ty-v.y,v.tx-v.x); v.x+=Math.cos(a)*46*dt; v.y+=Math.sin(a)*46*dt; v.walkCycle=(v.walkCycle||0)+dt*8; }
+    if(v.job) v.workPhase=(v.workPhase||0)+dt*(dist(v,anchor)<90?6:1);
   }
 }
 
 // ---------- update: pickups/particles ----------
 function updateFX(dt){
   if(game.zone==='wilds'){
-    for(let i=wilds.pickups.length-1;i>=0;i--){
-      const p=wilds.pickups[i]; p.bob+=dt*4;
+    for(let i=dungeon.pickups.length-1;i>=0;i--){
+      const p=dungeon.pickups[i];
+      if(p.room&&p.room!==dungeon.current) continue;
+      p.bob+=dt*4;
       const d=dist(p,player);
       if(d<80){ const a=angTo(p,player); p.x+=Math.cos(a)*260*dt; p.y+=Math.sin(a)*260*dt; }
-      if(d<22){ wilds.pickups.splice(i,1); player.carried[p.type]++; sfx('pickup');
+      if(d<22){ dungeon.pickups.splice(i,1); player.carried[p.type]++; sfx('pickup');
         dmgNum(player.x,player.y,'+1 '+p.type,p.type==='wood'?'#c09a5a':'#8ad07a'); }
     }
-    for(const t of wilds.trees) t.shakeT=Math.max(0,t.shakeT-dt);
-    for(const c of wilds.cages) c.shakeT=Math.max(0,(c.shakeT||0)-dt);
+    const r=currentRoom();
+    for(let y=0;y<r.th;y++) for(let x=0;x<r.tw;x++)
+      if(r.tiles[y][x].shakeT) r.tiles[y][x].shakeT=Math.max(0,r.tiles[y][x].shakeT-dt);
+    if(r.cage&&r.cage.shakeT) r.cage.shakeT=Math.max(0,r.cage.shakeT-dt);
+    if(dungeon.transition){ dungeon.transition.t+=dt; if(dungeon.transition.t>=dungeon.transition.life) dungeon.transition=null; }
   }
   for(let i=parts.length-1;i>=0;i--){ const p=parts[i]; p.t+=dt;
     p.x+=p.vx*dt; p.y+=p.vy*dt; p.vy+=240*dt; p.vx*=0.94;
@@ -576,20 +1721,207 @@ function makeGround(w,h,base,dot1,dot2,seed){
   const c=document.createElement('canvas'); c.width=w; c.height=h;
   const g=c.getContext('2d'); const rng=mulberry32(seed);
   g.fillStyle=base; g.fillRect(0,0,w,h);
-  for(let i=0;i<w*h/900;i++){ g.fillStyle=rng()<0.5?dot1:dot2; g.globalAlpha=0.25+rng()*0.3;
-    const x=rng()*w,y=rng()*h,r=1+rng()*3; g.beginPath(); g.arc(x,y,r,0,TAU); g.fill(); }
+  for(let i=0;i<w*h/500;i++){
+    const x=rng()*w,y=rng()*h;
+    g.fillStyle=rng()<0.5?dot1:dot2; g.globalAlpha=0.12+rng()*0.22;
+    g.fillRect(x,y,2+rng()*4,1+rng()*2);
+  }
+  for(let i=0;i<w*h/1200;i++){
+    g.strokeStyle=rng()<0.5?'#3a4a32':'#2e3828'; g.globalAlpha=0.18+rng()*0.2; g.lineWidth=1;
+    const x=rng()*w,y=rng()*h, len=4+rng()*10;
+    g.beginPath(); g.moveTo(x,y); g.lineTo(x+len*0.3,y-len); g.stroke();
+  }
+  for(let i=0;i<w*h/900;i++){ g.fillStyle=rng()<0.5?dot1:dot2; g.globalAlpha=0.2+rng()*0.25;
+    const x=rng()*w,y=rng()*h,r=1+rng()*2.5; g.beginPath(); g.arc(x,y,r,0,TAU); g.fill(); }
   g.globalAlpha=1;
   return c;
 }
-const groundTown = makeGround(TOWN.w,TOWN.h,'#2e3226','#3a4030','#262b20',42);
-const groundWilds = makeGround(WILDS.w,WILDS.h,'#22242e','#2a2d3a','#1c1e26',43);
-// worn path in town
+const groundTown = makeGround(TOWN.w,TOWN.h,'#2a2e22','#364030','#222820',42);
+// worn path + hearth scorch in town
 { const g=groundTown.getContext('2d');
   g.strokeStyle='#3f3a2c'; g.lineWidth=52; g.lineCap='round'; g.globalAlpha=0.8;
-  g.beginPath(); g.moveTo(town.hearth.x,town.hearth.y+30); g.lineTo(town.gate.x-20,town.gate.y); g.stroke(); g.globalAlpha=1; }
+  g.beginPath(); g.moveTo(town.hearth.x,town.hearth.y+30); g.lineTo(town.gate.x-20,town.gate.y); g.stroke();
+  const hg=g.createRadialGradient(town.hearth.x,town.hearth.y,10,town.hearth.x,town.hearth.y,120);
+  hg.addColorStop(0,'rgba(80,40,20,0.18)'); hg.addColorStop(1,'rgba(0,0,0,0)');
+  g.fillStyle=hg; g.beginPath(); g.arc(town.hearth.x,town.hearth.y,120,0,TAU); g.fill();
+  g.globalAlpha=1; }
+
+const ROOM_PAL={
+  crypt:{floor:['#2a2838','#322e42'],wall:['#4a4458','#3a3448'],accent:'#6a5890'},
+  forest:{floor:['#243028','#2a382e'],wall:['#3a4a38','#2e3a30'],accent:'#4a7a48'},
+  grove:{floor:['#283028','#303830'],wall:['#3a4438','#323a32'],accent:'#7a48a8'},
+  mine:{floor:['#302820','#382e28'],wall:['#4a4038','#3a342c'],accent:'#8a6840'},
+  prison:{floor:['#282430','#302a38'],wall:['#4a4050','#3a3440'],accent:'#a07050'},
+  ritual:{floor:['#301e28','#382430'],wall:['#503040','#402838'],accent:'#c04888'},
+};
+function floorCol(theme,tx,ty){ const p=ROOM_PAL[theme]||ROOM_PAL.crypt; return (tx+ty)%2?p.floor[0]:p.floor[1]; }
+function wallCol(theme,shade){ const p=ROOM_PAL[theme]||ROOM_PAL.crypt; return shade?p.wall[1]:p.wall[0]; }
+
+function drawTile(tx,ty,tile,theme,time){
+  const x=tx*TILE_SZ,y=ty*TILE_SZ, sh=tile.shakeT?Math.sin(tile.shakeT*60)*2*tile.shakeT*5:0;
+  const pal=ROOM_PAL[theme]||ROOM_PAL.crypt;
+  if(tile.t===TT.FLOOR||(!tile.hp&&tile.t!==TT.WALL)){
+    const base=floorCol(theme,tx,ty);
+    cx.fillStyle=base; cx.fillRect(x,y,TILE_SZ,TILE_SZ);
+    // subtle inner bevel
+    cx.fillStyle='rgba(255,255,255,0.03)'; cx.fillRect(x+1,y+1,TILE_SZ-2,2);
+    cx.fillStyle='rgba(0,0,0,0.06)'; cx.fillRect(x+1,y+TILE_SZ-3,TILE_SZ-2,2);
+    if((tx*7+ty*13)%9===0){ cx.fillStyle='rgba(0,0,0,0.1)'; cx.fillRect(x+4,y+4,2,2); }
+    if((tx*3+ty*5)%17===0){
+      cx.strokeStyle='rgba(0,0,0,0.08)'; cx.lineWidth=1;
+      cx.beginPath(); cx.moveTo(x+6,y+10); cx.lineTo(x+18,y+22); cx.stroke();
+    }
+    return;
+  }
+  if(tile.t===TT.WALL){
+    cx.fillStyle=floorCol(theme,tx,ty); cx.fillRect(x,y,TILE_SZ,TILE_SZ);
+    const h=12;
+    const top=wallCol(theme,0), side=wallCol(theme,1);
+    cx.fillStyle=top; cx.fillRect(x,y-h,TILE_SZ,TILE_SZ+h);
+    cx.fillStyle=side; cx.fillRect(x+TILE_SZ-5,y-h+2,5,TILE_SZ+h-2);
+    cx.fillStyle='rgba(255,255,255,0.06)'; cx.fillRect(x+2,y-h+2,TILE_SZ-8,3);
+    cx.fillStyle='rgba(0,0,0,0.2)'; cx.fillRect(x,y-h+TILE_SZ+h-4,TILE_SZ,3);
+    cx.strokeStyle='rgba(0,0,0,0.3)'; cx.lineWidth=1; cx.strokeRect(x+0.5,y-h+0.5,TILE_SZ-1,TILE_SZ+h-1);
+    // accent moss/crack on some walls
+    if((tx+ty)%7===0){ cx.fillStyle=pal.accent+'33'; cx.fillRect(x+4,y-h+8,3,TILE_SZ-6); }
+    return;
+  }
+  cx.fillStyle=floorCol(theme,tx,ty); cx.fillRect(x,y,TILE_SZ,TILE_SZ);
+  const cx0=x+TILE_SZ/2+sh, cy0=y+TILE_SZ/2;
+  const dmg=tile.hp>0&&tile.hp<(TILE_DEF[tile.t]?.hp||3);
+  if(OBJ_SPRITES&&OBJ_SPRITES[tile.t]){
+    drawShadow(cx0,cy0+6,tile.t===TT.BOULDER?12:9);
+    const glow=tile.t===TT.SHROOM?`rgba(180,100,255,${0.35+Math.sin(time*4+tx)*0.2})`:null;
+    drawObjSprite(tile.t,cx0,cy0,sh,1.85,dmg?0.75:1,glow);
+  }
+  if(tile.hp>0&&tile.hp<(TILE_DEF[tile.t]?.hp||3)){
+    cx.strokeStyle='rgba(255,200,120,0.35)'; cx.lineWidth=1;
+    cx.strokeRect(x+3,y+3,TILE_SZ-6,TILE_SZ-6);
+  }
+}
+function drawDoorFrame(r,side,time){
+  const px=roomPx(r), pal=ROOM_PAL[r.theme]||ROOM_PAL.crypt;
+  const z=doorZone(r,side), pulse=0.6+Math.sin(time*3)*0.2;
+  const dest=r.doors[side];
+  const locked=dest&&dest!=='town'&&!isRoomCleared(r);
+  if(locked){
+    const g=cx.createRadialGradient(z.x+z.w/2,z.y+z.h/2,0,z.x+z.w/2,z.y+z.h/2,Math.max(z.w,z.h)*0.8);
+    g.addColorStop(0,`rgba(180,40,40,${0.2*pulse})`); g.addColorStop(1,'rgba(80,10,10,0)');
+    cx.fillStyle=g; cx.fillRect(z.x,z.y,z.w,z.h);
+    if(OBJ_SPRITES) drawObjSprite('door_lock',z.x+z.w/2,z.y+z.h/2,0,2.2,0.85+Math.sin(time*5)*0.15);
+    cx.strokeStyle='#c04040'; cx.lineWidth=4; cx.globalAlpha=0.75+Math.sin(time*5)*0.2;
+    const cx0=z.x+z.w/2, cy0=z.y+z.h/2;
+    cx.beginPath(); cx.moveTo(cx0-18,cy0-18); cx.lineTo(cx0+18,cy0+18); cx.moveTo(cx0+18,cy0-18); cx.lineTo(cx0-18,cy0+18); cx.stroke();
+    cx.globalAlpha=1;
+    return;
+  }
+  const g2=cx.createRadialGradient(z.x+z.w/2,z.y+z.h/2,0,z.x+z.w/2,z.y+z.h/2,Math.max(z.w,z.h));
+  g2.addColorStop(0,`rgba(255,220,150,${0.14*pulse})`); g2.addColorStop(1,'rgba(120,80,200,0)');
+  cx.fillStyle=g2; cx.fillRect(z.x,z.y,z.w,z.h);
+  if(OBJ_SPRITES) drawObjSprite('door_open',z.x+z.w/2,z.y+z.h/2,0,2.2,0.7+Math.sin(time*2)*0.15);
+  cx.strokeStyle=pal.accent; cx.lineWidth=3; cx.globalAlpha=0.7+Math.sin(time*2)*0.15;
+  if(side==='w'){ cx.beginPath(); cx.moveTo(4,z.y); cx.lineTo(4,z.y+z.h); cx.stroke(); }
+  if(side==='e'){ cx.beginPath(); cx.moveTo(px.w-4,z.y); cx.lineTo(px.w-4,z.y+z.h); cx.stroke(); }
+  if(side==='n'){ cx.beginPath(); cx.moveTo(z.x,4); cx.lineTo(z.x+z.w,4); cx.stroke(); }
+  if(side==='s'){ cx.beginPath(); cx.moveTo(z.x,px.h-4); cx.lineTo(z.x+z.w,px.h-4); cx.stroke(); }
+  cx.globalAlpha=1;
+}
+function drawRoomCampfire(cf,theme,time){
+  const c=tileCenter(cf.tx,cf.ty);
+  drawShadow(c.x,c.y+4,14);
+  cx.fillStyle='#33333c';
+  for(let i=0;i<5;i++){ const a=i/5*TAU; cx.beginPath(); cx.arc(c.x+Math.cos(a)*10,c.y+Math.sin(a)*5,4,0,TAU); cx.fill(); }
+  const fl=1+Math.sin(time*11+c.x)*0.2;
+  const accent=(ROOM_PAL[theme]||ROOM_PAL.crypt).accent;
+  const gr=cx.createRadialGradient(c.x,c.y-4,1,c.x,c.y-4,38*fl);
+  gr.addColorStop(0,accent+'99'); gr.addColorStop(1,accent+'00');
+  cx.fillStyle=gr; cx.beginPath(); cx.arc(c.x,c.y-4,38*fl,0,TAU); cx.fill();
+  cx.fillStyle=accent; cx.beginPath();
+  cx.moveTo(c.x-4,c.y); cx.quadraticCurveTo(c.x-2,c.y-9*fl,c.x,c.y-13*fl);
+  cx.quadraticCurveTo(c.x+3,c.y-7*fl,c.x+4,c.y); cx.closePath(); cx.fill();
+}
+function drawCageTile(c){
+  const cc=tileCenter(c.tx,c.ty), sh=c.shakeT?Math.sin(c.shakeT*70)*3:0;
+  drawShadow(cc.x,cc.y+10,18);
+  cx.fillStyle='#2a2018'; cx.fillRect(cc.x-18+sh,cc.y-30,36,42);
+  cx.strokeStyle='#8a7a5a'; cx.lineWidth=3;
+  for(let i=-1;i<=1;i++){ cx.beginPath(); cx.moveTo(cc.x+i*11+sh,cc.y-30); cx.lineTo(cc.x+i*11+sh,cc.y+12); cx.stroke(); }
+  cx.strokeRect(cc.x-18+sh,cc.y-30,36,42);
+  cx.fillStyle='#c9a878'; cx.beginPath(); cx.arc(cc.x+sh,cc.y-16,5,0,TAU); cx.fill();
+  cx.fillStyle='#7a6a52'; cx.fillRect(cc.x-5+sh,cc.y-11,10,16);
+}
+function drawShrine(sh,time){
+  const c=tileCenter(sh.tx,sh.ty), pulse=0.6+Math.sin(time*2)*0.2;
+  drawShadow(c.x,c.y+6,14);
+  cx.fillStyle='#4a4058'; cx.fillRect(c.x-16,c.y-8,32,16);
+  const gr=cx.createRadialGradient(c.x,c.y-12,2,c.x,c.y-12,28*pulse);
+  gr.addColorStop(0,'rgba(255,220,150,0.5)'); gr.addColorStop(1,'rgba(120,80,200,0)');
+  cx.fillStyle=gr; cx.beginPath(); cx.arc(c.x,c.y-14,28*pulse,0,TAU); cx.fill();
+  cx.fillStyle=sh.used?'#5a5a5a':'#e8d8b0';
+  cx.font='11px Georgia'; cx.textAlign='center';
+  cx.fillText(sh.used?'spent':'2 food',c.x,c.y-28);
+}
+function drawDungeonMiniMap(){
+  const pad=14, rooms=Object.values(dungeon.rooms);
+  if(!rooms.length) return;
+  let minX=0,maxX=0,minY=0,maxY=0;
+  rooms.forEach(r=>{ minX=Math.min(minX,r.gx); maxX=Math.max(maxX,r.gx); minY=Math.min(minY,r.gy); maxY=Math.max(maxY,r.gy); });
+  const sc=20, ox=VW-130, oy=pad+14;
+  const bw=(maxX-minX)*sc+24, bh=(maxY-minY)*sc+24;
+  drawBarFrame(ox-10,oy-10,bw+20,bh+20,'#6a5840');
+  const pos=id=>{ const r=dungeon.rooms[id]; return {x:ox+(r.gx-minX)*sc+12,y:oy+(r.gy-minY)*sc+12}; };
+  cx.strokeStyle='rgba(200,184,144,0.25)'; cx.lineWidth=2;
+  rooms.forEach(r=>{
+    for(const d of ['n','e','s','w']){
+      const dest=r.doors[d]; if(!dest||dest==='town') continue;
+      if(!dungeon.rooms[dest]) continue;
+      const a=pos(r.id), b=pos(dest);
+      cx.beginPath(); cx.moveTo(a.x,a.y); cx.lineTo(b.x,b.y); cx.stroke();
+    }
+  });
+  rooms.forEach(r=>{
+    const n=pos(r.id), here=dungeon.current===r.id, seen=dungeon.visited.has(r.id);
+    const uncleared=seen&&!r.cleared&&roomAliveCount(r)>0;
+    cx.fillStyle=here?'#ffe9b0':uncleared?'#c05858':seen?'#8a7a5a':'#3a3448';
+    cx.beginPath(); cx.arc(n.x,n.y,here?6:4,0,TAU); cx.fill();
+  });
+}
 
 // ---------- drawing ----------
-function drawShadow(x,y,r){ cx.fillStyle='rgba(0,0,0,0.35)'; cx.beginPath(); cx.ellipse(x,y+4,r,r*0.45,0,0,TAU); cx.fill(); }
+function drawShadow(x,y,r,alpha=0.38){
+  const g=cx.createRadialGradient(x,y+4,r*0.2,x,y+4,r);
+  g.addColorStop(0,`rgba(0,0,0,${alpha})`); g.addColorStop(1,'rgba(0,0,0,0)');
+  cx.fillStyle=g; cx.beginPath(); cx.ellipse(x,y+4,r,r*0.42,0,0,TAU); cx.fill();
+}
+
+function drawTownBackdrop(time){
+  const ws=worldSize();
+  const sky=cx.createLinearGradient(0,0,0,ws.h*0.55);
+  sky.addColorStop(0,'#1a1428'); sky.addColorStop(0.45,'#2a2038'); sky.addColorStop(1,'rgba(42,46,34,0)');
+  cx.fillStyle=sky; cx.fillRect(0,-120,ws.w,ws.h*0.55+120);
+  // distant hills
+  cx.fillStyle='#1e1828';
+  for(let i=0;i<5;i++){
+    const bx=i*320-60, by=ws.h*0.28+Math.sin(i*1.7)*20;
+    cx.beginPath(); cx.moveTo(bx,by+80);
+    for(let x=0;x<=340;x+=20) cx.lineTo(bx+x,by+80-Math.sin(x*0.02+i)*30-Math.cos(x*0.01)*15);
+    cx.lineTo(bx+340,by+200); cx.lineTo(bx,by+200); cx.closePath(); cx.fill();
+  }
+  // dusk moon
+  const mx=ws.w*0.18, my=ws.h*0.12;
+  const mg=cx.createRadialGradient(mx,my,4,mx,my,50);
+  mg.addColorStop(0,'rgba(220,200,240,0.35)'); mg.addColorStop(1,'rgba(100,80,140,0)');
+  cx.fillStyle=mg; cx.beginPath(); cx.arc(mx,my,50,0,TAU); cx.fill();
+  cx.fillStyle='#c8b8d8'; cx.beginPath(); cx.arc(mx,my,14,0,TAU); cx.fill();
+  // stars
+  cx.fillStyle='rgba(255,255,255,0.5)';
+  for(let i=0;i<40;i++){
+    const sx=(i*137)%ws.w, sy=(i*89)%Math.floor(ws.h*0.35);
+    const tw=0.4+Math.sin(time*2+i)*0.3;
+    cx.globalAlpha=tw; cx.fillRect(sx,sy,1.5,1.5);
+  }
+  cx.globalAlpha=1;
+}
 
 function drawTree(t){
   const sh=t.shakeT?Math.sin(t.shakeT*60)*3*t.shakeT*4:0;
@@ -608,46 +1940,78 @@ function drawRock(r){
   cx.moveTo(r.x-13,r.y+4); cx.lineTo(r.x-8,r.y-10); cx.lineTo(r.x+3,r.y-13); cx.lineTo(r.x+13,r.y-3); cx.lineTo(r.x+10,r.y+5); cx.closePath(); cx.fill();
   cx.fillStyle='#5a5c6a'; cx.beginPath(); cx.moveTo(r.x-8,r.y-10); cx.lineTo(r.x+3,r.y-13); cx.lineTo(r.x+5,r.y-4); cx.lineTo(r.x-4,r.y-2); cx.closePath(); cx.fill();
 }
-function drawHut(h){
+function drawHut(h,time){
   drawShadow(h.x,h.y+22,42);
-  cx.fillStyle='#4e3d2b'; cx.fillRect(h.x-34,h.y-14,68,38);
-  cx.fillStyle='#3a2d1f'; cx.fillRect(h.x-7,h.y+2,14,22);
-  cx.fillStyle='#6a4a30'; cx.beginPath();
+  if(!h.repaired){
+    cx.fillStyle='#3a3028'; cx.fillRect(h.x-34,h.y-14,68,38);
+    cx.fillStyle='#2a2218'; cx.fillRect(h.x-7,h.y+2,14,22);
+    cx.fillStyle='#4a3828'; cx.beginPath();
+    cx.moveTo(h.x-42,h.y-12); cx.lineTo(h.x,h.y-46); cx.lineTo(h.x+42,h.y-12); cx.closePath(); cx.fill();
+    cx.fillStyle='rgba(0,0,0,0.2)'; cx.fillRect(h.x-30,h.y-8,60,28);
+    cx.fillStyle='#8a7060'; cx.font='11px Georgia'; cx.textAlign='center';
+    cx.fillText(h.perkDesc,h.x,h.y-52);
+    cx.fillText(`${h.cost} wood`,h.x,h.y-40);
+    return;
+  }
+  cx.fillStyle='#5e4d38'; cx.fillRect(h.x-34,h.y-14,68,38);
+  cx.fillStyle='#4a3d2b'; cx.fillRect(h.x-7,h.y+2,14,22);
+  cx.fillStyle='#7a5a3a'; cx.beginPath();
   cx.moveTo(h.x-42,h.y-12); cx.lineTo(h.x,h.y-46); cx.lineTo(h.x+42,h.y-12); cx.closePath(); cx.fill();
-  cx.fillStyle='#7a5a3a'; cx.beginPath(); cx.moveTo(h.x-42,h.y-12); cx.lineTo(h.x,h.y-46); cx.lineTo(h.x,h.y-40); cx.lineTo(h.x-36,h.y-10); cx.closePath(); cx.fill();
+  cx.fillStyle='#9a7a4a'; cx.beginPath(); cx.moveTo(h.x-42,h.y-12); cx.lineTo(h.x,h.y-46); cx.lineTo(h.x,h.y-40); cx.lineTo(h.x-36,h.y-10); cx.closePath(); cx.fill();
+  const fl=1+Math.sin(time*6+h.x)*0.12;
+  cx.fillStyle='#6a6a72'; cx.fillRect(h.x+20,h.y-38,8,14);
+  cx.fillStyle=`rgba(200,120,60,${0.5*fl})`; cx.beginPath(); cx.arc(h.x+24,h.y-40,5*fl,0,TAU); cx.fill();
+  cx.fillStyle='#ffe9b0'; cx.font='10px Georgia'; cx.textAlign='center';
+  cx.fillText('restored',h.x,h.y-54);
 }
 function drawHearth(hs,time){
-  drawShadow(hs.x,hs.y+8,26);
-  cx.fillStyle='#3c3e48';
-  for(let i=0;i<7;i++){ const a=i/7*TAU; cx.beginPath(); cx.arc(hs.x+Math.cos(a)*20,hs.y+Math.sin(a)*10,7,0,TAU); cx.fill(); }
+  drawShadow(hs.x,hs.y+8,30);
+  // stone ring
+  cx.fillStyle='#2a2830';
+  for(let i=0;i<9;i++){ const a=i/9*TAU; cx.beginPath(); cx.arc(hs.x+Math.cos(a)*24,hs.y+Math.sin(a)*12,8,0,TAU); cx.fill(); }
+  cx.strokeStyle='#4a4858'; cx.lineWidth=2;
+  cx.beginPath(); cx.ellipse(hs.x,hs.y,28,14,0,0,TAU); cx.stroke();
   const fl=1+Math.sin(time*9)*0.15+Math.sin(time*23)*0.08;
-  const gr=cx.createRadialGradient(hs.x,hs.y-8,2,hs.x,hs.y-8,60*fl);
-  gr.addColorStop(0,'rgba(255,190,80,0.9)'); gr.addColorStop(0.4,'rgba(255,120,40,0.35)'); gr.addColorStop(1,'rgba(255,90,20,0)');
-  cx.fillStyle=gr; cx.beginPath(); cx.arc(hs.x,hs.y-8,60*fl,0,TAU); cx.fill();
-  cx.fillStyle='#ffcf70'; cx.beginPath();
-  cx.moveTo(hs.x-8,hs.y); cx.quadraticCurveTo(hs.x-4,hs.y-18*fl,hs.x,hs.y-24*fl);
-  cx.quadraticCurveTo(hs.x+5,hs.y-14*fl,hs.x+8,hs.y); cx.closePath(); cx.fill();
-  cx.fillStyle='#fff0b0'; cx.beginPath();
-  cx.moveTo(hs.x-4,hs.y); cx.quadraticCurveTo(hs.x-1,hs.y-10*fl,hs.x,hs.y-13*fl);
-  cx.quadraticCurveTo(hs.x+2,hs.y-8*fl,hs.x+4,hs.y); cx.closePath(); cx.fill();
+  const gr=cx.createRadialGradient(hs.x,hs.y-8,2,hs.x,hs.y-8,72*fl);
+  gr.addColorStop(0,'rgba(255,200,100,0.95)'); gr.addColorStop(0.25,'rgba(255,120,40,0.45)'); gr.addColorStop(0.6,'rgba(255,70,20,0.12)'); gr.addColorStop(1,'rgba(255,90,20,0)');
+  cx.fillStyle=gr; cx.beginPath(); cx.arc(hs.x,hs.y-8,72*fl,0,TAU); cx.fill();
+  // flames
+  for(let i=-1;i<=1;i++){
+    const fx=hs.x+i*5, fh=fl*(18+i*2);
+    cx.fillStyle=i===0?'#fff0b0':(i<0?'#ffcf70':'#ff9a40');
+    cx.beginPath();
+    cx.moveTo(fx-5,hs.y); cx.quadraticCurveTo(fx-3,hs.y-fh*0.7,fx,hs.y-fh);
+    cx.quadraticCurveTo(fx+4,hs.y-fh*0.5,fx+5,hs.y); cx.closePath(); cx.fill();
+  }
 }
 function drawGate(g2,label){
-  drawShadow(g2.x,g2.y+30,40);
-  cx.fillStyle='#55402a'; cx.fillRect(g2.x-34,g2.y-52,10,84); cx.fillRect(g2.x+24,g2.y-52,10,84);
-  cx.fillStyle='#6a5236'; cx.fillRect(g2.x-40,g2.y-60,80,12);
-  cx.fillStyle='#c8b890'; cx.font='13px Georgia'; cx.textAlign='center';
-  cx.fillText(label,g2.x,g2.y-70);
+  drawShadow(g2.x,g2.y+30,44);
+  // stone pillars
+  const pg=cx.createLinearGradient(g2.x-40,g2.y-60,g2.x+40,g2.y+30);
+  pg.addColorStop(0,'#6a5236'); pg.addColorStop(1,'#3a2a1a');
+  cx.fillStyle=pg; cx.fillRect(g2.x-36,g2.y-56,12,88); cx.fillRect(g2.x+24,g2.y-56,12,88);
+  cx.fillStyle='#5a4028'; cx.fillRect(g2.x-42,g2.y-64,84,14);
+  // portal swirl
+  const t=game.time*1.8, pulse=0.7+Math.sin(game.time*2.5)*0.2;
+  const pg2=cx.createRadialGradient(g2.x,g2.y-10,8,g2.x,g2.y-10,48);
+  pg2.addColorStop(0,`rgba(160,100,255,${0.5*pulse})`); pg2.addColorStop(0.5,`rgba(80,40,160,${0.25*pulse})`); pg2.addColorStop(1,'rgba(20,10,40,0)');
+  cx.fillStyle=pg2; cx.beginPath(); cx.ellipse(g2.x,g2.y-8,38,52,0,0,TAU); cx.fill();
+  cx.strokeStyle=`rgba(200,150,255,${0.5*pulse})`; cx.lineWidth=2;
+  for(let i=0;i<3;i++){
+    cx.beginPath();
+    for(let a=0;a<=TAU;a+=0.2){
+      const r=18+i*8+Math.sin(a*3+t+i)*4;
+      const px=g2.x+Math.cos(a+t*0.3+i)*r*0.5, py=g2.y-10+Math.sin(a+t*0.3+i)*r*0.7;
+      a===0?cx.moveTo(px,py):cx.lineTo(px,py);
+    }
+    cx.stroke();
+  }
+  cx.font=fontBody(13); cx.fillStyle='#e8d8b0'; cx.textAlign='center';
+  cx.fillStyle='rgba(0,0,0,0.5)'; cx.fillText(label,g2.x+1,g2.y-72);
+  cx.fillStyle='#e8d8b0'; cx.fillText(label,g2.x,g2.y-73);
 }
 function drawCage(c){
-  const sh=c.shakeT?Math.sin(c.shakeT*70)*3:0;
-  drawShadow(c.x,c.y+10,18);
-  cx.fillStyle='#2a2018'; cx.fillRect(c.x-18+sh,c.y-30,36,42);
-  cx.strokeStyle='#8a7a5a'; cx.lineWidth=3;
-  for(let i=-1;i<=1;i++){ cx.beginPath(); cx.moveTo(c.x+i*11+sh,c.y-30); cx.lineTo(c.x+i*11+sh,c.y+12); cx.stroke(); }
-  cx.strokeRect(c.x-18+sh,c.y-30,36,42);
-  // captive silhouette
-  cx.fillStyle='#c9a878'; cx.beginPath(); cx.arc(c.x+sh,c.y-16,5,0,TAU); cx.fill();
-  cx.fillStyle='#7a6a52'; cx.fillRect(c.x-5+sh,c.y-11,10,16);
+  drawCageTile(c);
 }
 function drawWoodpile(w){
   drawShadow(w.x,w.y+8,20);
@@ -671,23 +2035,30 @@ function drawCampfire(c,time){
   cx.quadraticCurveTo(c.x+3,c.y-7*fl,c.x+4,c.y); cx.closePath(); cx.fill();
 }
 function drawVillager(v,time){
+  if(!SPRITES) return;
   drawShadow(v.x,v.y+8,10);
-  const bob=Math.sin(time*5+v.x)*1.2;
-  cx.fillStyle='#5a6a7a'; cx.fillRect(v.x-6,v.y-14+bob,12,20);
-  cx.fillStyle='#d8b088'; cx.beginPath(); cx.arc(v.x,v.y-20+bob,6,0,TAU); cx.fill();
-  cx.fillStyle='#4a3a2a'; cx.beginPath(); cx.arc(v.x,v.y-23+bob,5.5,Math.PI,0); cx.fill();
-  if(v.job==='wood'){ // little axe
-    cx.strokeStyle='#7a5a3a'; cx.lineWidth=2.5;
-    cx.beginPath(); cx.moveTo(v.x+7,v.y-8+bob); cx.lineTo(v.x+13,v.y-18+bob); cx.stroke();
-    cx.fillStyle='#9aa2ae'; cx.fillRect(v.x+10,v.y-22+bob,7,5);
-  }
-  cx.fillStyle='#c8b890'; cx.font='11px Georgia'; cx.textAlign='center';
-  cx.fillText(v.name+(v.job==='wood'?' — woodcutter':''),v.x,v.y-32+bob);
+  const anchor=v.job==='wood'?town.woodpile:v.job==='cook'?town.hearth:null;
+  const working=v.job&&anchor&&dist(v,anchor)<90;
+  let set='idle', fi=0;
+  if(working&&v.job==='wood'){ set='chop'; fi=Math.floor((v.workPhase||0)*4)%4; }
+  else if(working&&v.job==='cook'){ set='cook'; fi=Math.floor((v.workPhase||0)*6)%6; }
+  else if(v.moving){ set='walk'; fi=Math.floor((v.walkCycle||0)*6)%6; }
+  else fi=Math.floor(time*3+v.x)%4;
+  const dir=v.moving?faceToDir(Math.atan2(v.ty-v.y,v.tx-v.x)):faceToDir(v.face||0);
+  drawSpriteAnim(SPRITES.villager[set],fi,dir,v.x,v.y);
+  cx.font=fontBody(11); cx.fillStyle='#c8b890'; cx.textAlign='center';
+  cx.fillText(v.name+(v.job==='wood'?' — woodcutter':v.job==='cook'?' — cook':''),v.x,v.y-38);
 }
 function drawEnemy(e,time){
-  drawShadow(e.x,e.y+e.r*0.6,e.r+2);
-  const big=e.kind==='brute';
-  // telegraph arc during windup
+  if(!SPRITES) return;
+  const isShade=e.kind==='shade';
+  drawShadow(e.x,e.y+e.r*0.6,e.r+2,isShade?0.2:0.38);
+  if(isShade){
+    const pulse=0.5+Math.sin(time*4+e.x)*0.3;
+    const gr=cx.createRadialGradient(e.x,e.y-6,2,e.x,e.y-6,e.r*2.5);
+    gr.addColorStop(0,`rgba(140,80,200,${0.35*pulse})`); gr.addColorStop(1,'rgba(60,20,100,0)');
+    cx.fillStyle=gr; cx.beginPath(); cx.arc(e.x,e.y-6,e.r*2.5,0,TAU); cx.fill();
+  }
   if(e.state==='windup'){
     const p=e.t/e.windup;
     cx.fillStyle=`rgba(255,60,40,${0.12+p*0.22})`;
@@ -695,39 +2066,22 @@ function drawEnemy(e,time){
     cx.arc(e.x,e.y,e.reach+player.r,e.atkAngle-1.0,e.atkAngle+1.0); cx.closePath(); cx.fill();
     cx.strokeStyle=`rgba(255,80,50,${0.4+p*0.5})`; cx.lineWidth=2; cx.stroke();
   }
-  const flash=e.flash>0;
-  const wind=e.state==='windup'?Math.sin(e.t*30)*0.5+0.5:0;
-  // body
-  cx.save(); cx.translate(e.x,e.y);
-  const lean = e.state==='strike'?0.25:(e.state==='windup'?-0.15:0);
-  cx.rotate(Math.cos(e.face)>=0?lean:-lean);
-  cx.fillStyle= flash?'#ffffff':(e.state==='windup'&&wind>0.5?'#a05040':e.col);
-  if(big){
-    cx.beginPath(); cx.arc(0,-8,e.r,0,TAU); cx.fill();
-    cx.fillStyle=flash?'#fff':'#8a5a48'; cx.beginPath(); cx.arc(0,-e.r-8,e.r*0.55,0,TAU); cx.fill();
-    // club
-    cx.save(); cx.rotate(e.face);
-    cx.fillStyle='#5a4028'; cx.fillRect(e.r-4,-4,26,8);
-    cx.fillStyle='#4a3420'; cx.beginPath(); cx.arc(e.r+26,0,9,0,TAU); cx.fill();
-    cx.restore();
-  } else {
-    cx.beginPath(); cx.arc(0,-6,e.r,0,TAU); cx.fill();
-    cx.fillStyle=flash?'#fff':'#c9a878'; cx.beginPath(); cx.arc(0,-e.r-6,e.r*0.5,0,TAU); cx.fill();
-    cx.fillStyle=flash?'#eee':'#3a3228'; cx.beginPath(); cx.arc(0,-e.r-9,e.r*0.5,Math.PI,0); cx.fill();
-    // blade
-    cx.save(); cx.rotate(e.face);
-    cx.fillStyle='#aab2be'; cx.fillRect(e.r-2,-2,20,4);
-    cx.restore();
-  }
+  const anim=pickEnemyAnim(e);
+  const squashY=e.squash?1+e.squash*0.25:1;
+  const scale=SPR_SCALE*(e.kind==='warden'?1.35:e.kind==='brute'?1.15:1)*(e.flash>0?1.05:1);
+  cx.save();
+  cx.translate(e.x,e.y);
+  cx.scale(1,squashY);
+  cx.translate(-e.x,-e.y);
+  drawSpriteAnim(anim.sheet[anim.set],anim.fi,anim.dir,e.x,e.y,{alpha:e.flash>0?0.85:1,scale});
   cx.restore();
-  // strike slash fx
   if(e.state==='strike'){
     const p=e.t/e.strike;
     cx.strokeStyle=`rgba(255,200,160,${0.7*(1-p)})`; cx.lineWidth=4;
     cx.beginPath(); cx.arc(e.x,e.y,e.reach*0.8,e.atkAngle-0.9+p*1.4,e.atkAngle-0.4+p*1.4); cx.stroke();
   }
-  // hp bar
-  if(e.hp<e.maxhp){
+  const big=e.kind==='brute'||e.kind==='warden';
+  if(e.hp<e.maxhp&&e.state!=='dying'){
     const w=big?44:32;
     cx.fillStyle='rgba(0,0,0,0.5)'; cx.fillRect(e.x-w/2,e.y-e.r*2-16,w,5);
     cx.fillStyle='#c03838'; cx.fillRect(e.x-w/2,e.y-e.r*2-16,w*clamp(e.hp/e.maxhp,0,1),5);
@@ -735,43 +2089,43 @@ function drawEnemy(e,time){
 }
 function drawPlayer(time){
   const p=player;
-  drawShadow(p.x,p.y+8,13);
-  cx.save(); cx.translate(p.x,p.y);
-  if(p.state==='roll'){
-    cx.rotate((p.t/0.38)*TAU*(Math.cos(p.rollDir)>=0?1:-1));
+  if(!SPRITES) return;
+  if(game.state==='dead'&&p.deathPose){
+    const fi=Math.min(5,Math.floor(game.deadT/0.7*6));
+    const alpha=clamp(1-game.deadT*0.4,0,1);
+    drawSpriteAnim(SPRITES.cultist.death,fi,p.deathPose.dir,p.deathPose.x,p.deathPose.y,{alpha,yOff:game.deadT*18});
+    return;
   }
+  drawShadow(p.x,p.y+8,14);
+  if(game.zone==='town'){
+    const d=dist(p,town.hearth), glow=clamp(1-d/280,0,1)*0.35;
+    if(glow>0.01){
+      const gr=cx.createRadialGradient(p.x,p.y,4,p.x,p.y,40);
+      gr.addColorStop(0,`rgba(255,160,60,${glow})`); gr.addColorStop(1,'rgba(255,100,30,0)');
+      cx.fillStyle=gr; cx.beginPath(); cx.arc(p.x,p.y,40,0,TAU); cx.fill();
+    }
+  }
+  if(p.state==='roll'){
+    for(const g of p.ghosts){
+      const a=clamp(1-g.t/g.life,0,0.45);
+      const anim=pickPlayerAnim();
+      drawSpriteAnim(SPRITES.cultist[anim.set],anim.fi,anim.dir,g.x,g.y,{alpha:a});
+    }
+  }
+  const anim=pickPlayerAnim();
   const flash=p.hurtFlash>0&&Math.sin(p.hurtFlash*40)>0;
   const inv=p.iframes>0&&p.state!=='roll';
-  cx.globalAlpha = inv?0.6+Math.sin(game.time*30)*0.2:1;
-  // cloak
-  cx.fillStyle=flash?'#ff8a7a':'#7a3b2e';
-  cx.beginPath(); cx.moveTo(-9,-16); cx.lineTo(9,-16); cx.lineTo(12,10); cx.lineTo(-12,10); cx.closePath(); cx.fill();
-  // chest
-  cx.fillStyle=flash?'#ffb0a0':'#9a5a42'; cx.fillRect(-8,-16,16,16);
-  // head
-  cx.fillStyle=flash?'#ffe0c8':'#e0b890'; cx.beginPath(); cx.arc(0,-22,7,0,TAU); cx.fill();
-  cx.fillStyle='#3a2c20'; cx.beginPath(); cx.arc(0,-25,6.5,Math.PI,0); cx.fill();
-  cx.globalAlpha=1;
-  // sword
-  if(p.state!=='roll'){
-    cx.save(); cx.rotate(p.face);
-    let ext=14, sw=0;
-    if(p.state==='attack'){ const q=p.t/0.32; sw=lerp(-1.3,1.3,q)*(p.combo===1?-1:1); ext=20; }
-    if(p.state==='heavy'){ const q=p.t/0.74;
-      if(q<0.55) sw=lerp(0,-2.2,q/0.55); else sw=lerp(-2.2,1.6,(q-0.55)/0.45); ext=24; }
-    cx.rotate(sw);
-    cx.fillStyle='#c9834a'; cx.fillRect(ext-6,-2.5,8,5);
-    cx.fillStyle='#d8dde6'; cx.beginPath();
-    cx.moveTo(ext+2,-3); cx.lineTo(ext+30,-1.5); cx.lineTo(ext+34,0); cx.lineTo(ext+30,1.5); cx.lineTo(ext+2,3); cx.closePath(); cx.fill();
-    cx.restore();
-  }
-  // drink pose
-  if(p.state==='drink'){
-    cx.fillStyle='#d09a30'; cx.fillRect(4,-30,7,10);
-    cx.fillStyle='#ffcf70'; cx.fillRect(5,-28,5,6);
-  }
-  cx.restore();
+  const alpha=inv?0.55+Math.sin(game.time*30)*0.2:1;
+  let yOff=0, scale=SPR_SCALE;
+  if(p.state==='roll'){ yOff=Math.sin(p.t/0.38*TAU)*4; scale*=0.92; }
+  if(flash) scale*=1.04;
+  drawSpriteAnim(SPRITES.cultist[anim.set],anim.fi,anim.dir,p.x,p.y,{alpha,yOff,scale});
   // swing arc fx
+  if(p.state==='mine'&&p.t>=0.06&&p.t<=0.18){
+    const q=(p.t-0.06)/0.12;
+    cx.strokeStyle=`rgba(200,160,80,${0.85*(1-q)})`; cx.lineWidth=4; cx.lineCap='round';
+    cx.beginPath(); cx.arc(p.x,p.y,52,p.atkAngle-0.5,p.atkAngle+0.5); cx.stroke();
+  }
   if(p.state==='attack'&&p.t>=0.08&&p.t<=0.24){
     const q=(p.t-0.08)/0.16, dir=p.combo===1?-1:1;
     cx.strokeStyle=`rgba(230,240,255,${0.8*(1-q)})`; cx.lineWidth=5; cx.lineCap='round';
@@ -795,31 +2149,40 @@ function drawPickup(p,time){
 // ---------- HUD ----------
 function drawHUD(){
   const pad=18;
+  drawBarFrame(pad-4,pad-6,232,72);
   // HP
-  cx.fillStyle='rgba(0,0,0,0.55)'; cx.fillRect(pad-2,pad-2,224,18);
-  cx.fillStyle='#5a1515'; cx.fillRect(pad,pad,220,14);
-  cx.fillStyle='#c03838'; cx.fillRect(pad,pad,220*clamp(player.hp/player.maxhp,0,1),14);
+  cx.fillStyle='#3a1010'; cx.fillRect(pad,pad,220,14);
+  const hpPct=clamp(player.hp/player.maxhp,0,1);
+  const hpG=cx.createLinearGradient(pad,0,pad+220,0);
+  hpG.addColorStop(0,'#a02828'); hpG.addColorStop(1,'#e04848');
+  cx.fillStyle=hpG; cx.fillRect(pad,pad,220*hpPct,14);
+  cx.fillStyle='rgba(255,200,180,0.25)'; cx.fillRect(pad,pad,220*hpPct,5);
   // stamina
-  cx.fillStyle='rgba(0,0,0,0.55)'; cx.fillRect(pad-2,pad+20,204,14);
-  cx.fillStyle='#1a3a1a'; cx.fillRect(pad,pad+22,200,10);
-  cx.fillStyle= player.st<25?'#c0a030':'#5aa04a'; cx.fillRect(pad,pad+22,200*clamp(player.st/player.maxst,0,1),10);
+  cx.fillStyle='#142814'; cx.fillRect(pad,pad+22,200,10);
+  cx.fillStyle= player.st<25?'#c0a030':'#4a9a3a'; cx.fillRect(pad,pad+22,200*clamp(player.st/player.maxst,0,1),10);
   // flasks
   for(let i=0;i<player.maxFlasks;i++){
     const fx=pad+i*22, fy=pad+44;
-    cx.fillStyle= i<player.flasks?'#e8a030':'rgba(255,255,255,0.15)';
+    cx.fillStyle= i<player.flasks?'#c87820':'rgba(255,255,255,0.12)';
     cx.beginPath(); cx.moveTo(fx+4,fy); cx.lineTo(fx+12,fy); cx.lineTo(fx+14,fy+14); cx.lineTo(fx+2,fy+14); cx.closePath(); cx.fill();
-    cx.fillStyle= i<player.flasks?'#ffd070':'rgba(255,255,255,0.1)'; cx.fillRect(fx+6,fy-4,4,4);
+    cx.fillStyle= i<player.flasks?'#ffd070':'rgba(255,255,255,0.08)'; cx.fillRect(fx+6,fy-4,4,4);
+    if(i<player.flasks){ cx.fillStyle='rgba(255,220,100,0.5)'; cx.fillRect(fx+7,fy+2,2,8); }
   }
-  cx.font='12px Georgia'; cx.fillStyle='#c8b890'; cx.textAlign='left';
+  cx.font=fontBody(12); cx.fillStyle='#c8b890'; cx.textAlign='left';
   cx.fillText('F to drink',pad+player.maxFlasks*22+8,pad+56);
-  // right: zone + resources
-  cx.textAlign='right'; cx.font='16px Georgia'; cx.fillStyle='#e8d8b0';
-  cx.fillText(game.zone==='town'?'DUSKHOLD':'THE DUSK WILDS',VW-pad,pad+12);
-  cx.font='13px Georgia'; cx.fillStyle='#c8b890';
-  cx.fillText(`Stores — wood ${game.banked.wood} · food ${game.banked.food}`,VW-pad,pad+32);
+  // right panel
+  const rw=280, rx=VW-pad-rw;
+  drawBarFrame(rx,pad-6,rw,game.zone==='wilds'?118:88);
+  cx.textAlign='right'; cx.font=fontTitle(15); cx.fillStyle='#e8d8b0';
+  cx.fillText(game.zone==='town'?'DUSKHOLD':currentRoom().name.toUpperCase(),VW-pad-8,pad+14);
+  cx.font=fontBody(13); cx.fillStyle='#c8b890';
+  cx.fillText(`Stores — wood ${game.banked.wood} · food ${game.banked.food}`,VW-pad-8,pad+34);
   if(game.zone==='wilds')
-    cx.fillText(`Carried — wood ${player.carried.wood} · food ${player.carried.food}`,VW-pad,pad+50);
-  cx.fillText(`Villagers: ${town.villagers.length}`,VW-pad,pad+(game.zone==='wilds'?68:50));
+    cx.fillText(`Carried — wood ${player.carried.wood} · food ${player.carried.food}`,VW-pad-8,pad+52);
+  cx.fillText(`Villagers: ${town.villagers.length}`,VW-pad-8,pad+(game.zone==='wilds'?70:52));
+  cx.fillText(`Huts: ${town.huts.filter(h=>h.repaired).length}/${town.huts.length}`,VW-pad-8,pad+(game.zone==='wilds'?88:70));
+  if(game.zone==='wilds'&&!isRoomCleared(currentRoom()))
+    cx.fillText(`Foes remain: ${roomAliveCount(currentRoom())}`,VW-pad-8,pad+106);
   // lock-on reticle
   if(player.lock&&!player.lock.dead){
     const e=player.lock, sx=e.x-cam.x+VW/2, sy=e.y-cam.y+VH/2-e.r-24;
@@ -832,26 +2195,141 @@ function drawHUD(){
   // interact prompt
   let prompt=null;
   if(game.state==='play'){
-    if(game.zone==='town'){
-      if(dist(player,town.gate)<80) prompt='[E] Leave for the Dusk Wilds';
-      else if(dist(player,town.hearth)<70) prompt='[E] Rest at the hearth (heal, refill flasks — enemies return)';
-      else for(const v of town.villagers){ if(dist(player,v)<50){ prompt=v.job?`[E] Let ${v.name} rest`:`[E] Assign ${v.name} to woodcutting`; break; } }
-    } else if(dist(player,wilds.gate)<80) prompt='[E] Return to Duskhold (banks what you carry)';
+    if(prologue){
+      const v=hearthVoice();
+      if(v) prompt='[E] Continue';
+      else if(prologue.step===3&&game.zone==='town') prompt='→ East gate — [E] to descend';
+      else if(prologue.step>=4&&game.zone==='wilds'&&isEntryRoom()) prompt='[E] Return to Duskhold';
+    }
+    if(!prompt&&game.zone==='town'){
+      if(dist(player,town.gate)<80) prompt='[E] Enter the Dusk Halls';
+      else if(dist(player,town.hearth)<70){
+        const hut=town.huts.find(h=>!h.repaired);
+        prompt=hut?`[E] Rest · [B] Repair (${hut.cost}w) · [R] Rations (3 food)`:'[E] Rest · [R] Rations (3 food)';
+      }
+      else for(const h of town.huts){
+        if(!h.repaired&&dist(player,h)<55){ prompt=`[E] Repair hut (${h.cost} banked wood)`; break; }
+      }
+      if(!prompt) for(const v of town.villagers){ if(dist(player,v)<50){ prompt=v.job?`[E] Let ${v.name} rest`:`[E] Assign ${v.name} to woodcutting`; break; } }
+    } else if(!prompt) {
+      if(isEntryRoom()&&dist(player,spawnAtDoor(currentRoom(),'w'))<70)
+        prompt='[E] Return to Duskhold (banks what you carry)';
+      else {
+        const r=currentRoom();
+        for(const side of ['w','e','n','s']){
+          if(!r.doors[side]||r.doors[side]==='town') continue;
+          const z=doorZone(r,side);
+          if(player.x>=z.x&&player.x<=z.x+z.w&&player.y>=z.y&&player.y<=z.y+z.h){
+            prompt=isRoomCleared(r)?'Walk through the archway →':'Archway sealed — defeat all foes';
+            break;
+          }
+        }
+        if(!prompt&&r.shrine&&!r.shrine.used){
+          const sc=tileCenter(r.shrine.tx,r.shrine.ty);
+          if(dist(player,sc)<70) prompt='[E] Offer 2 food at the shrine';
+        }
+      }
+    }
   }
-  if(prompt){ cx.textAlign='center'; cx.font='16px Georgia';
-    cx.fillStyle='rgba(0,0,0,0.6)'; const w=cx.measureText(prompt).width+24;
-    cx.fillRect(VW/2-w/2,VH-124,w,28);
-    cx.fillStyle='#ffe9b0'; cx.fillText(prompt,VW/2,VH-105); }
+  if(prompt&&!(prologue&&hearthVoice())){ cx.textAlign='center'; cx.font=fontBody(16);
+    const pw=cx.measureText(prompt).width+32;
+    drawBarFrame(VW/2-pw/2,VH-132,pw,32,'#a08050');
+    cx.fillStyle='#ffe9b0'; cx.fillText(prompt,VW/2,VH-110); }
   // messages
   cx.textAlign='center';
   game.msgs.forEach((m,i)=>{
     const a=clamp(Math.min(m.t*3,(m.life-m.t)*2),0,1);
-    cx.font='15px Georgia'; cx.fillStyle=`rgba(232,216,176,${a})`;
+    cx.font=fontBody(15); cx.fillStyle=`rgba(232,216,176,${a})`;
     cx.fillText(m.text,VW/2,VH-70+i*20-((game.msgs.length-1)*20));
   });
   // controls hint
-  cx.textAlign='left'; cx.font='12px Georgia'; cx.fillStyle='rgba(200,184,144,0.55)';
-  cx.fillText('WASD move · LMB light · RMB heavy · SPACE roll · TAB lock-on · F flask · E interact',pad,VH-16);
+  cx.textAlign='left'; cx.font=fontBody(12); cx.fillStyle='rgba(200,184,144,0.45)';
+  cx.fillText('WASD · LMB/RMB · G pickaxe · SHIFT guard/parry · SPACE roll · H journal · E interact',pad,VH-16);
+  if(game.zone==='wilds') drawDungeonMiniMap();
+  if(prologue) drawPrologueOverlay();
+}
+
+function drawCinema(){
+  const sc=OPENING_CINEMA[cinema.idx];
+  const fade=clamp(cinema.t*1.2,0,1);
+  cx.fillStyle='#08060e'; cx.fillRect(0,0,VW,VH);
+  // letterbox
+  const bar=VH*0.1;
+  cx.fillStyle='#000'; cx.fillRect(0,0,VW,bar); cx.fillRect(0,VH-bar,VW,bar);
+  // sacrifice scene
+  const pitY=VH*0.62, pitX=VW/2;
+  const g=cx.createRadialGradient(pitX,pitY,20,pitX,pitY,VH*0.45);
+  g.addColorStop(0,'rgba(180,60,40,0.35)'); g.addColorStop(1,'rgba(0,0,0,0)');
+  cx.fillStyle=g; cx.fillRect(0,bar,VW,VH-bar*2);
+  cx.fillStyle='#1a1428'; cx.beginPath();
+  cx.ellipse(pitX,pitY+30,VW*0.22,VH*0.08,0,0,TAU); cx.fill();
+  cx.fillStyle='rgba(255,120,60,0.25)'; cx.beginPath();
+  cx.ellipse(pitX,pitY+40,VW*0.14,VH*0.04,0,0,TAU); cx.fill();
+  // hooded figures on the ledge
+  for(let i=-2;i<=2;i++){
+    const fx=pitX+i*52, fy=pitY-90;
+    cx.fillStyle='rgba(30,22,40,0.9)';
+    cx.beginPath(); cx.ellipse(fx,fy,16,22,0,0,TAU); cx.fill();
+    cx.fillStyle='rgba(20,14,28,0.95)';
+    cx.beginPath(); cx.arc(fx,fy-18,14,0,TAU); cx.fill();
+  }
+  // falling warden (last scene)
+  if(cinema.idx>=2){
+    const fall=clamp((cinema.t-0.5)*80,0,VH*0.35);
+    cx.fillStyle='rgba(90,60,120,0.85)';
+    cx.beginPath(); cx.arc(pitX,pitY-120+fall,12,0,TAU); cx.fill();
+    cx.strokeStyle='rgba(120,80,60,0.6)'; cx.lineWidth=2;
+    cx.beginPath(); cx.moveTo(pitX,pitY-135); cx.lineTo(pitX,pitY-120+fall-8); cx.stroke();
+  }
+  // hearth glow on final scene
+  if(cinema.idx>=3){
+    const warm=clamp((cinema.t)*0.5,0,1);
+    const hg=cx.createRadialGradient(pitX,pitY+60,10,pitX,pitY+60,VH*0.5);
+    hg.addColorStop(0,`rgba(255,140,60,${0.25*warm})`); hg.addColorStop(1,'rgba(0,0,0,0)');
+    cx.fillStyle=hg; cx.fillRect(0,0,VW,VH);
+  }
+  cx.textAlign='center';
+  cx.font='22px Georgia';
+  let y=VH*0.78;
+  sc.lines.forEach((ln,i)=>{
+    const a=clamp((cinema.t-i*0.55)*1.5,0,1)*fade;
+    cx.fillStyle=`rgba(232,216,176,${a})`;
+    cx.fillText(ln,VW/2,y+i*32);
+  });
+  cx.font=fontBody(13); cx.fillStyle='rgba(200,184,144,0.45)';
+  cx.fillText('click or space to continue',VW/2,VH-bar+18);
+  drawFilmGrain();
+}
+
+function drawPrologueOverlay(){
+  const v=hearthVoice();
+  if(v) drawHearthVoice(v);
+  if(prologue.step===3&&game.zone==='town'){
+    const gx=town.gate.x-cam.x+VW/2, gy=town.gate.y-cam.y+VH/2-40;
+    const pulse=0.6+Math.sin(game.time*4)*0.35;
+    cx.save(); cx.translate(gx,gy); cx.rotate(-Math.PI/2);
+    cx.fillStyle=`rgba(255,220,140,${pulse})`;
+    cx.beginPath(); cx.moveTo(0,-18); cx.lineTo(10,8); cx.lineTo(-10,8); cx.closePath(); cx.fill();
+    cx.restore();
+    cx.textAlign='center'; cx.font='14px Georgia';
+    cx.fillStyle=`rgba(255,220,140,${pulse*0.8})`;
+    cx.fillText('East gate',gx,gy-28);
+  }
+}
+
+function drawHearthVoice(v){
+  const h=118, y=VH-h-12;
+  drawBarFrame(24,y,VW-48,h,'#c07030');
+  const ember=cx.createRadialGradient(56,y+36,4,56,y+36,28);
+  ember.addColorStop(0,'rgba(255,160,80,0.9)'); ember.addColorStop(1,'rgba(255,80,30,0)');
+  cx.fillStyle=ember; cx.beginPath(); cx.arc(56,y+36,28,0,TAU); cx.fill();
+  cx.textAlign='left';
+  cx.font=fontTitle(14); cx.fillStyle='#ff9a50';
+  cx.fillText(v.speaker,88,y+32);
+  cx.font=fontBody(18); cx.fillStyle='#e8d8b0';
+  wrapText(v.text,88,y+58,VW-130,24);
+  cx.textAlign='right'; cx.font=fontBody(12); cx.fillStyle='rgba(200,184,144,0.5)';
+  cx.fillText('[E] continue',VW-40,y+h-16);
 }
 
 // ---------- scenes ----------
@@ -860,34 +2338,39 @@ function drawWorld(){
   let ox=VW/2-cam.x, oy=VH/2-cam.y;
   if(shakeT>0){ ox+=(Math.random()*2-1)*shakeMag; oy+=(Math.random()*2-1)*shakeMag; }
   cx.translate(ox,oy);
-  const ground = game.zone==='town'?groundTown:groundWilds;
-  cx.drawImage(ground,0,0);
-  const ws=worldSize();
-  cx.strokeStyle='rgba(0,0,0,0.4)'; cx.lineWidth=8; cx.strokeRect(4,4,ws.w-8,ws.h-8);
 
-  // collect y-sorted drawables
   const draws=[];
   if(game.zone==='town'){
+    drawTownBackdrop(game.time);
+    cx.drawImage(groundTown,0,0);
+    const ws=worldSize();
+    cx.strokeStyle='rgba(0,0,0,0.35)'; cx.lineWidth=6; cx.strokeRect(8,8,ws.w-16,ws.h-16);
+    cx.strokeStyle='rgba(120,90,60,0.2)'; cx.lineWidth=2; cx.strokeRect(14,14,ws.w-28,ws.h-28);
     draws.push({y:town.hearth.y,f:()=>drawHearth(town.hearth,game.time)});
-    draws.push({y:town.gate.y,f:()=>drawGate(town.gate,'EAST GATE — the wilds')});
+    draws.push({y:town.gate.y,f:()=>drawGate(town.gate,'EAST GATE — the halls')});
     draws.push({y:town.woodpile.y,f:()=>drawWoodpile(town.woodpile)});
-    town.huts.forEach(h=>draws.push({y:h.y+20,f:()=>drawHut(h)}));
+    town.huts.forEach(h=>draws.push({y:h.y+20,f:()=>drawHut(h,game.time)}));
     town.trees.forEach(t=>draws.push({y:t.y,f:()=>drawTree(t)}));
     town.villagers.forEach(v=>draws.push({y:v.y,f:()=>drawVillager(v,game.time)}));
   } else {
-    draws.push({y:wilds.gate.y,f:()=>drawGate(wilds.gate,'WEST GATE — Duskhold')});
-    wilds.trees.forEach(t=>{ if(t.hp>0) draws.push({y:t.y,f:()=>drawTree(t)}); });
-    wilds.rocks.forEach(r=>draws.push({y:r.y,f:()=>drawRock(r)}));
-    wilds.camps.forEach(c=>draws.push({y:c.y,f:()=>drawCampfire(c,game.time)}));
-    wilds.cages.forEach(c=>draws.push({y:c.y,f:()=>drawCage(c)}));
-    wilds.enemies.forEach(e=>{ if(!e.dead) draws.push({y:e.y,f:()=>drawEnemy(e,game.time)}); });
-    wilds.pickups.forEach(p=>draws.push({y:p.y,f:()=>drawPickup(p,game.time)}));
+    const r=currentRoom(), px=roomPx(r);
+    for(let ty=0;ty<r.th;ty++) for(let tx=0;tx<r.tw;tx++) drawTile(tx,ty,r.tiles[ty][tx],r.theme,game.time);
+    for(const side of ['w','e','n','s']) if(r.doors[side]) drawDoorFrame(r,side,game.time);
+    if(r.campfire) drawRoomCampfire(r.campfire,r.theme,game.time);
+    if(r.shrine) draws.push({y:tileCenter(r.shrine.tx,r.shrine.ty).y,f:()=>drawShrine(r.shrine,game.time)});
+    if(r.cage) draws.push({y:tileCenter(r.cage.tx,r.cage.ty).y,f:()=>drawCage(r.cage)});
+    r.enemies.forEach(e=>{ if(!e.dead) draws.push({y:e.y,f:()=>drawEnemy(e,game.time)}); });
+    dungeon.pickups.filter(p=>!p.room||p.room===dungeon.current).forEach(p=>draws.push({y:p.y,f:()=>drawPickup(p,game.time)}));
+    // room edge shadow
+    cx.fillStyle='rgba(0,0,0,0.45)';
+    cx.fillRect(-8,0,8,px.h); cx.fillRect(px.w,0,8,px.h);
+    cx.fillRect(0,-8,px.w,8); cx.fillRect(0,px.h,px.w,8);
   }
   draws.push({y:player.y,f:()=>drawPlayer(game.time)});
   draws.sort((a,b)=>a.y-b.y);
   draws.forEach(d=>d.f());
+  drawAmbParts(ox,oy);
 
-  // particles & dmg numbers (above)
   for(const p of parts){ cx.globalAlpha=clamp(1-p.t/p.life,0,1); cx.fillStyle=p.col;
     cx.beginPath(); cx.arc(p.x,p.y,p.r,0,TAU); cx.fill(); }
   cx.globalAlpha=1;
@@ -898,31 +2381,131 @@ function drawWorld(){
   cx.globalAlpha=1;
   cx.restore();
 
-  // ambient tint + vignette
-  cx.fillStyle= game.zone==='town'?'rgba(60,40,80,0.10)':'rgba(20,25,60,0.18)';
-  cx.fillRect(0,0,VW,VH);
-  const vg=cx.createRadialGradient(VW/2,VH/2,VH*0.35,VW/2,VH/2,VH*0.85);
-  vg.addColorStop(0,'rgba(0,0,0,0)'); vg.addColorStop(1,'rgba(0,0,0,0.5)');
+  // zone lighting & color grade
+  if(game.zone==='town'){
+    const hx=town.hearth.x-cam.x+VW/2, hy=town.hearth.y-cam.y+VH/2;
+    const hg=cx.createRadialGradient(hx,hy,20,hx,hy,VH*0.75);
+    hg.addColorStop(0,'rgba(255,140,50,0.14)'); hg.addColorStop(0.4,'rgba(255,80,30,0.05)'); hg.addColorStop(1,'rgba(0,0,0,0)');
+    cx.fillStyle=hg; cx.fillRect(0,0,VW,VH);
+    const gx=town.gate.x-cam.x+VW/2, gy=town.gate.y-cam.y+VH/2;
+    const gg=cx.createRadialGradient(gx,gy,10,gx,gy,VH*0.45);
+    gg.addColorStop(0,'rgba(120,60,200,0.12)'); gg.addColorStop(1,'rgba(0,0,0,0)');
+    cx.fillStyle=gg; cx.fillRect(0,0,VW,VH);
+  } else {
+    const r=currentRoom(), pal=ROOM_PAL[r.theme]||ROOM_PAL.crypt;
+    const tint=pal.accent;
+    cx.fillStyle=`rgba(${parseInt(tint.slice(1,3),16)},${parseInt(tint.slice(3,5),16)},${parseInt(tint.slice(5,7),16)},${r.theme==='ritual'?0.22:0.14})`;
+    cx.fillRect(0,0,VW,VH);
+    if(r.campfire){
+      const cf=tileCenter(r.campfire.tx,r.campfire.ty);
+      const cx0=cf.x-cam.x+VW/2, cy0=cf.y-cam.y+VH/2;
+      const cg=cx.createRadialGradient(cx0,cy0,10,cx0,cy0,180);
+      cg.addColorStop(0,'rgba(180,120,255,0.18)'); cg.addColorStop(1,'rgba(0,0,0,0)');
+      cx.fillStyle=cg; cx.fillRect(0,0,VW,VH);
+    }
+  }
+  const tint2=game.zone==='town'?'rgba(50,35,70,0.08)':'rgba(10,12,30,0.12)';
+  cx.fillStyle=tint2; cx.fillRect(0,0,VW,VH);
+  const vg=cx.createRadialGradient(VW/2,VH/2,VH*0.3,VW/2,VH/2,VH*0.88);
+  vg.addColorStop(0,'rgba(0,0,0,0)'); vg.addColorStop(1,'rgba(0,0,0,0.62)');
   cx.fillStyle=vg; cx.fillRect(0,0,VW,VH);
+  if(game.zone==='wilds'&&dungeon.transition){
+    const a=clamp(dungeon.transition.t/dungeon.transition.life,0,1);
+    const fade=a<0.5?a*2:(1-a)*2;
+    cx.fillStyle=`rgba(8,6,16,${fade*0.85})`; cx.fillRect(0,0,VW,VH);
+  }
 }
 
-function drawTitle(){
-  cx.fillStyle='#0c0c16'; cx.fillRect(0,0,VW,VH);
-  const g=cx.createRadialGradient(VW/2,VH*0.42,10,VW/2,VH*0.42,VH*0.6);
-  g.addColorStop(0,'rgba(120,60,160,0.25)'); g.addColorStop(1,'rgba(0,0,0,0)');
+function drawIntro(){
+  cx.fillStyle='#0a0812'; cx.fillRect(0,0,VW,VH);
+  const g=cx.createRadialGradient(VW/2,VH*0.35,10,VW/2,VH*0.35,VH*0.6);
+  g.addColorStop(0,'rgba(120,60,100,0.35)'); g.addColorStop(0.5,'rgba(60,30,80,0.15)'); g.addColorStop(1,'rgba(0,0,0,0)');
   cx.fillStyle=g; cx.fillRect(0,0,VW,VH);
+  drawFilmGrain();
   cx.textAlign='center';
-  cx.font='bold 84px Georgia'; cx.fillStyle='#e8d8b0';
-  cx.fillText('DUSKHOLD',VW/2,VH*0.38);
-  cx.font='20px Georgia'; cx.fillStyle='#a898c0';
-  cx.fillText('a refuge against the dark',VW/2,VH*0.38+42);
-  cx.font='15px Georgia'; cx.fillStyle='#c8b890';
-  cx.fillText('Rebuild the town. Rescue the taken. Fight like your stamina matters.',VW/2,VH*0.38+90);
-  cx.font='13px Georgia'; cx.fillStyle='rgba(200,184,144,0.7)';
-  cx.fillText('WASD move · LMB light attack · RMB heavy · SPACE dodge roll (i-frames) · TAB lock-on · F flask · E interact',VW/2,VH*0.38+126);
+  cx.font=fontTitle(52); cx.fillStyle='#e8d8b0';
+  cx.fillStyle='rgba(0,0,0,0.4)'; cx.fillText('DUSKHOLD',VW/2+2,VH*0.18+2);
+  cx.fillStyle='#e8d8b0'; cx.fillText('DUSKHOLD',VW/2,VH*0.18);
+  cx.strokeStyle='rgba(200,160,100,0.3)'; cx.lineWidth=1;
+  cx.beginPath(); cx.moveTo(VW*0.25,VH*0.22); cx.lineTo(VW*0.75,VH*0.22); cx.stroke();
+  cx.font=fontBody(19); cx.fillStyle='#c8b890';
+  const line=INTRO_LINES[introIdx];
+  const shown=line.slice(0,Math.floor(introChar));
+  wrapText(shown,VW/2,VH*0.38,VW*0.58,28);
+  cx.font=fontBody(14); cx.fillStyle='rgba(200,184,144,0.55)';
+  cx.fillText(`${introIdx+1} / ${INTRO_LINES.length}  ·  click or space`,VW/2,VH*0.82);
+}
+function wrapText(text,cx0,y,maxW,lh){
+  const words=text.split(' '); let line='', dy=0;
+  for(const w of words){
+    const test=line+w+' ';
+    if(cx.measureText(test).width>maxW&&line){ cx.fillText(line,cx0,y+dy); line=w+' '; dy+=lh; }
+    else line=test;
+  }
+  cx.fillText(line,cx0,y+dy);
+}
+function drawSettings(){
+  cx.fillStyle='rgba(8,6,16,0.92)'; cx.fillRect(0,0,VW,VH);
+  cx.textAlign='center';
+  cx.font='bold 42px Georgia'; cx.fillStyle='#e8d8b0'; cx.fillText('SETTINGS',VW/2,VH*0.22);
+  cx.font='18px Georgia'; cx.fillStyle='#c8b890';
+  const cy=VH*0.42;
+  cx.fillText(`Volume: ${Math.round(settings.volume*100)}%  (← →)`,VW/2,cy);
+  cx.fillText(`Sound: ${settings.sfx?'ON':'OFF'}  (click)`,VW/2,cy+40);
+  cx.fillText(`Screen shake: ${settings.shake?'ON':'OFF'}  (click)`,VW/2,cy+80);
+  cx.fillText('Replay intro  (click)',VW/2,cy+120);
+  cx.fillText('Export sprite atlas  (click)',VW/2,cy+160);
+  cx.fillStyle='#ffe9b0'; cx.fillText('Back  (click or ESC)',VW/2,cy+220);
+}
+function drawJournal(){
+  cx.fillStyle='rgba(8,6,16,0.88)'; cx.fillRect(0,0,VW,VH);
+  cx.textAlign='center';
+  cx.font='bold 36px Georgia'; cx.fillStyle='#e8d8b0'; cx.fillText('WARDEN\'S JOURNAL',VW/2,48);
+  cx.font='15px Georgia'; cx.fillStyle='#a898c0';
+  cx.fillText('Chapter '+story.chapter+' — The Halls Below',VW/2,76);
+  cx.textAlign='left'; cx.fillStyle='#c8b890';
+  const entries=story.log.length?story.log:['The hearth burns. The story begins when you step east.'];
+  let y=110;
+  entries.forEach((e,i)=>{ cx.fillText('• '+e,48,y+i*28); });
+  cx.textAlign='center'; cx.font='13px Georgia'; cx.fillStyle='rgba(200,184,144,0.55)';
+  cx.fillText('H to close · progress saves automatically',VW/2,VH-24);
+}
+function drawTitle(){
+  cx.fillStyle='#0a0812'; cx.fillRect(0,0,VW,VH);
+  const g=cx.createRadialGradient(VW/2,VH*0.42,10,VW/2,VH*0.42,VH*0.7);
+  g.addColorStop(0,'rgba(140,70,120,0.3)'); g.addColorStop(0.5,'rgba(80,40,100,0.12)'); g.addColorStop(1,'rgba(0,0,0,0)');
+  cx.fillStyle=g; cx.fillRect(0,0,VW,VH);
+  // decorative embers on title
+  for(let i=0;i<18;i++){
+    const ex=VW*0.2+Math.sin(game.time*0.5+i*2.1)*VW*0.3, ey=VH*0.3+((game.time*30+i*47)%VH*0.5);
+    const a=0.3+Math.sin(game.time*3+i)*0.2;
+    cx.fillStyle=`rgba(255,${140+Math.sin(i)*40|0},60,${a})`;
+    cx.beginPath(); cx.arc(ex,ey,1.5+Math.sin(i)*1,0,TAU); cx.fill();
+  }
+  drawFilmGrain();
+  cx.textAlign='center';
+  cx.font=fontTitle(88); cx.fillStyle='rgba(0,0,0,0.45)';
+  cx.fillText('DUSKHOLD',VW/2+3,VH*0.32+3);
+  cx.fillStyle='#e8d8b0'; cx.fillText('DUSKHOLD',VW/2,VH*0.32);
+  cx.strokeStyle='rgba(200,160,100,0.35)'; cx.lineWidth=1;
+  cx.beginPath(); cx.moveTo(VW*0.22,VH*0.36); cx.lineTo(VW*0.78,VH*0.36); cx.stroke();
+  cx.font=fontBody(22,true); cx.fillStyle='#a898c0';
+  cx.fillText('a refuge against the dark',VW/2,VH*0.32+48);
+  cx.font=fontBody(17); cx.fillStyle='#c8b890';
   const pulse=0.5+Math.sin(game.time*3)*0.4;
-  cx.font='18px Georgia'; cx.fillStyle=`rgba(255,233,176,${pulse})`;
-  cx.fillText('— click to begin —',VW/2,VH*0.62);
+  if(hasSave()){
+    cx.fillStyle=`rgba(255,233,176,${pulse})`;
+    cx.fillText('— continue —',VW/2,VH*0.58);
+    cx.fillStyle='rgba(200,184,144,0.75)';
+    cx.fillText('new game',VW/2,VH*0.64);
+  } else {
+    cx.fillStyle=`rgba(255,233,176,${pulse})`;
+    cx.fillText('— begin —',VW/2,VH*0.58);
+  }
+  cx.fillStyle='rgba(200,184,144,0.65)';
+  cx.fillText('settings',VW/2,VH*0.70);
+  cx.font=fontBody(12); cx.fillStyle='rgba(200,184,144,0.4)';
+  cx.fillText('Enter continue/begin · N new game · S settings · H journal in play',VW/2,VH*0.82);
 }
 function drawDeath(){
   const t=game.deadT;
@@ -936,6 +2519,7 @@ function drawDeath(){
 
 // ---------- main loop ----------
 let last=performance.now();
+let saveAcc=0;
 function frame(now){
   requestAnimationFrame(frame);
   if(cv.width!==innerWidth||cv.height!==innerHeight) resize();
@@ -944,7 +2528,11 @@ function frame(now){
   if(freezeT>0){ freezeT-=dt; dt*=0.05; }
   shakeT=Math.max(0,shakeT-dt); if(shakeT<=0)shakeMag=0;
 
+  if(game.state==='cinema'){ updateCinema(dt); drawCinema(); return; }
+  if(game.state==='intro'){ introChar+=dt*28; drawIntro(); return; }
   if(game.state==='title'){ drawTitle(); return; }
+  if(game.state==='settings'){ drawSettings(); return; }
+  if(game.state==='journal'){ drawJournal(); return; }
   if(game.state==='dead'){
     game.deadT+=dt;
     updateFX(dt);
@@ -954,14 +2542,20 @@ function frame(now){
     return;
   }
   updatePlayer(dt);
+  updatePrologue(dt);
+  updateAmbParts(dt);
   if(game.zone==='wilds') updateEnemies(dt);
   updateTown(dt);
   updateFX(dt);
   updateCam(dt);
   drawWorld();
   drawHUD();
+  drawFilmGrain();
+  if(game.state==='play'){ saveAcc+=dt; if(saveAcc>12){ saveAcc=0; saveGame(); } }
 }
 cam.x=TOWN.w/2; cam.y=TOWN.h/2;
+initSprites();
+loadExternalSprites();
 requestAnimationFrame(frame);
 </script>
 </body>
